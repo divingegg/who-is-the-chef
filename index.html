@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#FAF7F2" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="大廚是誰" />
+  <title>大廚是誰 — 運動營養戰情室</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">
+    globalThis.tailwind = globalThis.tailwind || {};
+    globalThis.tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'surface': '#FAF7F2',
+            'surface-container-low': '#F3F0EB',
+            'surface-container': '#FFFFFF',
+            'surface-container-high': '#EAE3D9',
+            'on-surface': '#1C1C19',
+            'on-surface-variant': '#5F5E5B',
+            'outline': '#787773',
+            'outline-variant': '#EAE3D9',
+            'primary': '#2E6F5E',
+            'on-primary': '#FFFFFF',
+            'primary-container': '#E9F3EE',
+            'on-primary-container': '#035141',
+            'secondary': '#3B82A6',
+            'on-secondary': '#00111A',
+            'secondary-container': '#E3F3FF',
+            'on-secondary-container': '#00344A',
+            'warning': '#E06D3B',
+            'on-warning': '#370E00',
+            'warning-container': '#FFEDE7',
+            'on-warning-container': '#7F2B00',
+            'error': '#BA1A1A',
+            'on-error': '#FFFFFF',
+            'error-container': '#FFEDEA',
+            'on-error-container': '#690005',
+            'success': '#2E6F5E',
+            'on-success': '#FFFFFF',
+            'success-container': '#E9F3EE',
+            'on-success-container': '#035141'
+          },
+          borderRadius: {
+            'sm': '6px',
+            'DEFAULT': '10px',
+            'md': '12px',
+            'lg': '16px',
+            'xl': '20px',
+            'full': '9999px'
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '12px',
+            'gutter-lg': '16px',
+            'gutter-xl': '24px',
+            'section': '20px',
+            'page-margin': '16px'
+          },
+          fontFamily: {
+            'display': ['"Buenard"', '"Noto Serif TC"', 'serif'],
+            'headline': ['"Buenard"', '"Noto Serif TC"', 'serif'],
+            'title': ['"Lato"', '"Noto Sans TC"', 'sans-serif'],
+            'body': ['"Lato"', '"Noto Sans TC"', 'sans-serif'],
+            'label': ['"Lato"', '"Noto Sans TC"', 'sans-serif'],
+            'mono': ['"Spline Sans Mono"', 'monospace']
+          },
+          fontSize: {
+            'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '700' }],
+            'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+            'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+            'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '700' }],
+            'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '700' }],
+            'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '700' }],
+            'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '600' }],
+            'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+            'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }]
+          },
+          transitionDuration: {
+            'state-change': '150ms',
+            'surface-enter': '240ms'
+          }
+        }
+      }
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Buenard:wght@700&family=Lato:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@600;700&family=Spline+Sans+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet" />
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .striped-sage {
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(46, 111, 94, 0.25),
+        rgba(46, 111, 94, 0.25) 4px,
+        rgba(46, 111, 94, 0.5) 4px,
+        rgba(46, 111, 94, 0.5) 8px
+      );
+    }
+    .striped-warn {
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(224, 109, 59, 0.28),
+        rgba(224, 109, 59, 0.28) 4px,
+        rgba(224, 109, 59, 0.58) 4px,
+        rgba(224, 109, 59, 0.58) 8px
+      );
+    }
+    .pb-safe {
+      padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+    }
+    .nav-safe {
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body min-h-screen antialiased selection:bg-primary/20">
+
+  <!-- Main Mobile Shell -->
+  <div class="max-w-[390px] mx-auto min-h-screen flex flex-col px-page-margin pt-gutter-md pb-safe gap-gutter-md">
+
+    <!-- Shared Top Header -->
+    <header class="flex items-center justify-between gap-gutter-xs">
+      <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+        <button id="prev-day-btn" type="button" aria-label="前一天" class="w-7 h-7 inline-flex items-center justify-center rounded-full bg-surface-container border border-outline-variant text-on-surface-variant hover:text-on-surface">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">chevron_left</span>
+        </button>
+        <h1 id="header-date-title" class="font-headline text-headline-md text-on-surface tabular-nums whitespace-nowrap">12月5日 星期六</h1>
+        <button id="next-day-btn" type="button" aria-label="後一天" class="w-7 h-7 inline-flex items-center justify-center rounded-full bg-surface-container border border-outline-variant text-on-surface-variant hover:text-on-surface">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">chevron_right</span>
+        </button>
+        <span id="header-tier-badge" role="status" class="inline-flex items-center bg-primary-container text-on-primary-container border border-primary/25 px-gutter-sm py-0.5 rounded-full font-label text-label-sm">C級・連戰與登山備賽</span>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="sync-status-btn" type="button" title="同步狀態" class="inline-flex items-center gap-1 bg-surface-container-low text-on-surface-variant border border-outline-variant px-2 py-0.5 rounded-full font-label text-label-sm">
+          <span id="sync-dot" class="w-2 h-2 rounded-full bg-outline" aria-hidden="true"></span>
+          <span id="sync-label">本機模式</span>
+        </button>
+        <button id="open-settings-btn" type="button" aria-label="設定與雲端同步" class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-surface-container border border-outline-variant text-on-surface-variant hover:text-on-surface shadow-sm">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Dynamic View Container -->
+    <main id="view-root" class="flex flex-col gap-gutter-md flex-1"></main>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="toast-banner" class="fixed bottom-20 inset-x-0 z-50 px-page-margin pointer-events-none hidden">
+    <div class="max-w-[358px] mx-auto bg-on-surface text-surface rounded-full px-4 py-2.5 shadow-lg flex items-center justify-between gap-3 pointer-events-auto">
+      <span id="toast-msg" class="font-label text-label-sm"></span>
+      <button id="toast-action" type="button" class="hidden font-label text-label-sm text-primary-container underline underline-offset-2 shrink-0"></button>
+    </div>
+  </div>
+
+  <!-- 4-Tab Bottom Navigation Bar -->
+  <nav aria-label="主要導覽" class="fixed bottom-0 inset-x-0 z-40 bg-surface-container border-t border-outline-variant nav-safe">
+    <div class="max-w-[390px] mx-auto px-gutter-sm h-16 grid grid-cols-4 items-center gap-1">
+      <button type="button" data-nav="today" class="nav-tab flex flex-col items-center justify-center gap-0.5 text-primary py-1">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">dashboard</span>
+        <span class="font-label text-label-sm">今日戰況</span>
+      </button>
+      <button type="button" data-nav="snap" class="nav-tab flex items-center justify-center -mt-4">
+        <span class="inline-flex items-center gap-1 bg-primary text-on-primary px-gutter-md py-gutter-sm rounded-full font-label text-label-lg shadow-md hover:opacity-95 active:scale-95 transition-transform whitespace-nowrap">
+          <span>+ 拍照快記</span>
+        </span>
+      </button>
+      <button type="button" data-nav="rescue" class="nav-tab flex flex-col items-center justify-center gap-0.5 text-on-surface-variant hover:text-on-surface py-1">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">tune</span>
+        <span class="font-label text-label-sm">補救模擬</span>
+      </button>
+      <button type="button" data-nav="calendar" class="nav-tab flex flex-col items-center justify-center gap-0.5 text-on-surface-variant hover:text-on-surface py-1">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">calendar_month</span>
+        <span class="font-label text-label-sm">月曆趨勢</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Settings & Cloud Sync Bottom Sheet Modal -->
+  <div id="settings-modal" class="fixed inset-0 z-50 bg-on-surface/40 backdrop-blur-[1px] hidden items-end justify-center">
+    <div role="dialog" aria-modal="true" aria-labelledby="sheet-title" class="w-full max-w-[390px] max-h-[90vh] overflow-y-auto bg-surface-container border-t border-x border-outline-variant rounded-t-xl p-gutter-lg shadow-xl flex flex-col gap-gutter-md">
+      <div class="flex flex-col items-center gap-gutter-sm">
+        <div class="w-10 h-1 rounded-full bg-outline-variant" aria-hidden="true"></div>
+        <div class="w-full flex items-center justify-between">
+          <h2 id="sheet-title" class="font-headline text-headline-md text-on-surface">設定與雲端同步</h2>
+          <button id="close-settings-btn" type="button" aria-label="關閉設定" class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </div>
+      </div>
+
+      <p class="font-body text-body-md text-on-surface-variant text-xs leading-relaxed">
+        金鑰僅儲存在這支手機的本機瀏覽器（<code class="font-mono">localStorage</code>），不會上傳至任何第三方伺服器。
+      </p>
+
+      <!-- API & GitHub Credentials -->
+      <section class="flex flex-col gap-gutter-sm">
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface-variant">Gemini API Key</span>
+          <div class="relative flex items-center">
+            <input id="set-gemini-key" type="password" placeholder="AIzaSy..." class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT pl-gutter-md pr-10 py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
+            <button type="button" data-toggle-input="set-gemini-key" aria-label="顯示 Gemini API Key" class="toggle-vis absolute right-2.5 text-on-surface-variant hover:text-on-surface">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>
+            </button>
+          </div>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface-variant">Gemini 模型</span>
+          <select id="set-gemini-model" class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0">
+            <option value="gemini-2.5-flash">gemini-2.5-flash（預設・快且省）</option>
+            <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（極速輕量）</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro（高精度）</option>
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface-variant">GitHub Personal Access Token</span>
+          <div class="relative flex items-center">
+            <input id="set-gh-token" type="password" placeholder="github_pat_... 或 ghp_..." class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT pl-gutter-md pr-10 py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
+            <button type="button" data-toggle-input="set-gh-token" aria-label="顯示 GitHub Token" class="toggle-vis absolute right-2.5 text-on-surface-variant hover:text-on-surface">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>
+            </button>
+          </div>
+        </label>
+
+        <div class="grid grid-cols-3 gap-gutter-sm">
+          <label class="col-span-2 flex flex-col gap-1">
+            <span class="font-label text-label-sm text-on-surface-variant">GitHub Repo</span>
+            <input id="set-gh-repo" type="text" placeholder="帳號/倉庫名稱" class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
+          </label>
+          <label class="col-span-1 flex flex-col gap-1">
+            <span class="font-label text-label-sm text-on-surface-variant">Branch</span>
+            <input id="set-gh-branch" type="text" value="main" class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
+          </label>
+        </div>
+
+        <button id="save-settings-btn" type="button" class="w-full bg-surface-container border border-primary text-primary py-gutter-sm px-gutter-md rounded-full font-label text-label-lg hover:bg-primary-container">
+          儲存金鑰設定
+        </button>
+      </section>
+
+      <!-- Sync Controls -->
+      <section class="bg-surface-container-low border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <span class="font-label text-label-sm text-on-surface-variant">同步狀態</span>
+          <span id="settings-sync-time" class="font-mono text-mono-sm text-primary tabular-nums">尚未設定雲端</span>
+        </div>
+        <div id="settings-sync-feedback" class="hidden text-xs font-label rounded-DEFAULT px-2.5 py-1.5"></div>
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          <button type="button" id="test-conn-btn" class="w-full bg-surface-container border border-outline-variant text-on-surface py-gutter-sm px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
+            測試連線
+          </button>
+          <button type="button" id="pull-cloud-btn" class="w-full bg-surface-container border border-outline-variant text-on-surface py-gutter-sm px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
+            從雲端拉取
+          </button>
+        </div>
+        <button type="button" id="manual-sync-btn" class="w-full bg-primary text-on-primary py-gutter-sm px-gutter-md rounded-full font-label text-label-lg shadow-sm hover:opacity-95">
+          立即同步至 GitHub (JSON + Markdown)
+        </button>
+        <button type="button" id="download-md-btn" class="w-full bg-surface-container border border-outline-variant text-on-surface-variant py-1.5 px-gutter-md rounded-full font-label text-label-sm hover:text-on-surface">
+          匯出本月 Markdown 檔案 (.md)
+        </button>
+      </section>
+
+      <!-- Editable Quick-Add Items -->
+      <section class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h3 class="font-title text-title-md text-on-surface">1秒快加常用項目</h3>
+          <button type="button" id="toggle-add-quick-btn" class="inline-flex items-center gap-1 text-primary font-label text-label-sm">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">add_circle</span>
+            <span>新增項目</span>
+          </button>
+        </div>
+
+        <form id="add-quick-form" class="hidden bg-surface-container-low border border-outline-variant rounded-DEFAULT p-gutter-sm flex flex-col gap-gutter-xs">
+          <input id="nq-name" type="text" placeholder="品項名稱（例如：希臘優格 150g）" class="w-full bg-surface-container border border-outline-variant rounded-DEFAULT px-2.5 py-1.5 text-sm" required />
+          <div class="grid grid-cols-5 gap-1">
+            <input id="nq-kcal" type="number" placeholder="熱量" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
+            <input id="nq-p" type="number" placeholder="蛋白g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
+            <input id="nq-c" type="number" placeholder="碳水g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
+            <input id="nq-f" type="number" placeholder="脂肪g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
+            <input id="nq-fib" type="number" placeholder="纖維g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" value="0" />
+          </div>
+          <button type="submit" class="bg-primary text-on-primary rounded-full py-1 font-label text-label-sm">加入快捷列</button>
+        </form>
+
+        <ul id="settings-quick-list" class="flex flex-col gap-gutter-xs"></ul>
+      </section>
+    </div>
+  </div>
+
+  <!-- Meal Edit / Detail Modal -->
+  <div id="meal-edit-modal" class="fixed inset-0 z-50 bg-on-surface/40 backdrop-blur-[1px] hidden items-end justify-center">
+    <div role="dialog" aria-modal="true" class="w-full max-w-[390px] bg-surface-container border-t border-x border-outline-variant rounded-t-xl p-gutter-lg shadow-xl flex flex-col gap-gutter-md">
+      <div class="flex items-center justify-between">
+        <h2 class="font-headline text-headline-md text-on-surface">編輯餐點紀錄</h2>
+        <button id="close-edit-meal-btn" type="button" class="w-8 h-8 rounded-full bg-surface-container-low border border-outline-variant text-on-surface-variant flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      </div>
+      <div id="edit-meal-body" class="flex flex-col gap-gutter-sm"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

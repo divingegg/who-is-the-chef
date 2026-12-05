@@ -1,0 +1,7 @@
+stitch_export/
+node_modules/
+.DS_Store
+Thumbs.db
+*.bat
+.env
+.env.*

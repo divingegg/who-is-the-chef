@@ -1,0 +1,20 @@
+{
+  "name": "大廚是誰 — 運動營養戰情室",
+  "short_name": "大廚是誰",
+  "description": "個人運動營養追蹤、AI 拍照估算、補救配餐模擬與 GitHub Markdown 同步 PWA",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FAF7F2",
+  "theme_color": "#FAF7F2",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
