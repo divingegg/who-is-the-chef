@@ -1,11 +1,11 @@
 {
   "yearMonth": "2026-12",
-  "updatedAt": "2026-12-05T05:19:44.875Z",
+  "updatedAt": "2026-12-05T07:58:39.449Z",
   "days": {
     "2026-12-05": {
       "tier": "C",
       "activityNote": "14:30–17:30 藍鵲男網排球（明早 06:00 劍龍稜）",
-      "waterMl": 0,
+      "waterMl": 250,
       "meals": [
         {
           "id": "meal-20261205-brunch",
