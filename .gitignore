@@ -3,5 +3,11 @@ node_modules/
 .DS_Store
 Thumbs.db
 *.bat
+*.log
 .env
 .env.*
+.firebase/
+.firebase-service-account.json
+data/
+scripts/
+*.md

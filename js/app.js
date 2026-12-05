@@ -1,6 +1,7 @@
 import {
-  FIXED_TARGETS,
-  TIER_CONFIGS,
+  DEFAULT_CUSTOM_TARGETS,
+  buildTierConfigs,
+  HYDRATION_FACTORS,
   DEFAULT_QUICK_ITEMS,
   OIL_MODIFIERS,
   SAUCE_MODIFIERS,
@@ -9,6 +10,7 @@ import {
   getDefaultMealTypeByHour,
   formatChineseDate,
   getLocalTodayString,
+  inferMealWaterEq,
   sumDayMacros
 } from './constants.js';
 import { buildDynamicRescueList } from './recipes.js';
@@ -21,32 +23,39 @@ import {
 } from './gemini.js';
 import { generateMonthlyMarkdown } from './markdown-sync.js';
 import {
-  loadSettings,
-  saveSettings,
-  testGitHubConnection,
-  pullMonthFromGitHub,
-  pushMonthToGitHub
-} from './github-sync.js';
+  loadDeviceSettings,
+  saveDeviceSettings,
+  observeAuth,
+  signInWithGoogle,
+  signOutUser,
+  pullUserPreferences,
+  pushUserPreferences,
+  pullUserMonth,
+  pushUserMonth
+} from './firebase-sync.js';
 
 const STORAGE_MONTHS_KEY = 'chef_months_v1';
 const STORAGE_QUICK_KEY = 'chef_quick_items_v1';
+const STORAGE_TARGETS_KEY = 'chef_custom_targets_v1';
 const STORAGE_DIRTY_KEY = 'chef_dirty_months_v1';
 
 const state = {
   activeTab: 'today',
-  selectedDate: '2026-12-05',
-  calendarMonth: '2026-12',
-  calendarSelectedDate: '2026-12-05',
+  selectedDate: getLocalTodayString(),
+  calendarMonth: getLocalTodayString().slice(0, 7),
+  calendarSelectedDate: getLocalTodayString(),
   months: {},
   quickItems: [],
+  customTargets: structuredClone(DEFAULT_CUSTOM_TARGETS),
   dirtyMonths: new Set(),
-  settings: loadSettings(),
+  deviceSettings: loadDeviceSettings(),
+  user: null,
+  isAuthReady: false,
   isOnline: navigator.onLine,
   isSyncing: false,
   toastTimer: null,
-  // Tab 2 AI Snap draft state
   snap: {
-    status: 'idle', // idle | scanning | ready | error
+    status: 'idle',
     errorMsg: '',
     thumbnail: '',
     aiBase64: null,
@@ -59,12 +68,13 @@ const state = {
     oilKey: 'normal',
     sauceKey: 'half',
     portionMult: 1.0,
+    liquidMl: 0,
+    hydrationFactor: 0,
     baseMacros: { kcal: 0, p: 0, c: 0, f: 0, fiber: 0 },
-    manualOverride: null // null or { kcal, p, c, f, fiber }
+    manualOverride: null
   },
-  // Tab 3 Rescue simulator state
   rescue: {
-    sourceType: 'home', // home | out
+    sourceType: 'home',
     batchIndex: 0,
     aiCards: null,
     isLoadingAI: false,
@@ -74,7 +84,11 @@ const state = {
   }
 };
 
-// ---------- Persistence & Data Helpers ----------
+// ---------- Helpers & Persistence ----------
+
+function getTierConfigs() {
+  return buildTierConfigs(state.customTargets);
+}
 
 function loadLocalMonths() {
   try {
@@ -89,7 +103,7 @@ function saveLocalMonths() {
   try {
     localStorage.setItem(STORAGE_MONTHS_KEY, JSON.stringify(state.months));
   } catch {
-    showToast('本機儲存空間已滿，建議減少保留大圖或先同步 GitHub');
+    showToast('本機儲存空間已滿，建議登入雲端同步並清理舊快取');
   }
 }
 
@@ -97,14 +111,37 @@ function loadQuickItems() {
   try {
     const raw = localStorage.getItem(STORAGE_QUICK_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed) && parsed.length ? parsed : [...DEFAULT_QUICK_ITEMS];
+    return Array.isArray(parsed) && parsed.length ? parsed : structuredClone(DEFAULT_QUICK_ITEMS);
   } catch {
-    return [...DEFAULT_QUICK_ITEMS];
+    return structuredClone(DEFAULT_QUICK_ITEMS);
   }
 }
 
 function saveQuickItems() {
   localStorage.setItem(STORAGE_QUICK_KEY, JSON.stringify(state.quickItems));
+  syncPreferencesIfSignedIn();
+}
+
+function loadCustomTargets() {
+  try {
+    const raw = localStorage.getItem(STORAGE_TARGETS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed) return structuredClone(DEFAULT_CUSTOM_TARGETS);
+    return {
+      ...DEFAULT_CUSTOM_TARGETS,
+      ...parsed,
+      A: { ...DEFAULT_CUSTOM_TARGETS.A, ...(parsed.A || {}) },
+      B: { ...DEFAULT_CUSTOM_TARGETS.B, ...(parsed.B || {}) },
+      C: { ...DEFAULT_CUSTOM_TARGETS.C, ...(parsed.C || {}) }
+    };
+  } catch {
+    return structuredClone(DEFAULT_CUSTOM_TARGETS);
+  }
+}
+
+function saveCustomTargets() {
+  localStorage.setItem(STORAGE_TARGETS_KEY, JSON.stringify(state.customTargets));
+  syncPreferencesIfSignedIn();
 }
 
 function loadDirtyMonths() {
@@ -149,30 +186,45 @@ function getDayRecord(dateStr) {
   return month.days[dateStr];
 }
 
+function hasAnyDataInMonth(monthObj) {
+  const days = monthObj?.days || {};
+  return Object.values(days).some((d) => (d?.meals?.length > 0) || (Number(d?.waterMl) > 0));
+}
+
 function markMonthDirty(yearMonth) {
   ensureMonth(yearMonth).updatedAt = new Date().toISOString();
   state.dirtyMonths.add(yearMonth);
   saveLocalMonths();
   saveDirtyMonths();
   updateSyncBadge();
-  scheduleAutoSync(yearMonth);
+  scheduleAutoSync();
 }
 
 let autoSyncTimer = null;
-function scheduleAutoSync(yearMonth) {
-  if (!state.settings.githubToken || !state.settings.githubRepo || !state.isOnline) {
-    return;
-  }
+function scheduleAutoSync() {
+  if (!state.user || !state.isOnline) return;
   clearTimeout(autoSyncTimer);
   autoSyncTimer = setTimeout(() => {
     syncDirtyMonths(true);
-  }, 1500);
+  }, 1000);
+}
+
+async function syncPreferencesIfSignedIn() {
+  if (!state.user || !state.isOnline) return;
+  try {
+    await pushUserPreferences(state.user.uid, {
+      customTargets: state.customTargets,
+      quickItems: state.quickItems
+    });
+  } catch {
+    // Silent fallback; localStorage already saved
+  }
 }
 
 async function syncDirtyMonths(silent = false) {
   if (state.isSyncing) return;
-  if (!state.settings.githubToken || !state.settings.githubRepo) {
-    if (!silent) showToast('請先在設定填入 GitHub Token 與 Repo');
+  if (!state.user) {
+    if (!silent) showToast('請先在設定登入 Google 帳號以啟用雲端同步');
     return;
   }
   if (!state.isOnline) {
@@ -190,61 +242,81 @@ async function syncDirtyMonths(silent = false) {
   try {
     for (const ym of targets) {
       const monthData = ensureMonth(ym);
-      const md = generateMonthlyMarkdown(ym, monthData);
-      await pushMonthToGitHub({
-        githubToken: state.settings.githubToken,
-        githubRepo: state.settings.githubRepo,
-        githubBranch: state.settings.githubBranch,
-        yearMonth: ym,
-        monthData,
-        markdownText: md,
-        commitMessage: `chore(diet): update ${ym} log from PWA`
-      });
+      await pushUserMonth(state.user.uid, ym, monthData);
       state.dirtyMonths.delete(ym);
     }
-    state.settings.lastSyncedAt = new Date().toISOString();
-    saveSettings(state.settings);
+    state.deviceSettings.lastSyncedAt = new Date().toISOString();
+    saveDeviceSettings(state.deviceSettings);
     saveDirtyMonths();
-    if (!silent) showToast('已成功同步 JSON 與 Markdown 至 GitHub');
+    if (!silent) showToast('已同步最新紀錄至私人雲端');
   } catch (err) {
-    if (!silent) showToast(`同步失敗：${err.message}`);
+    if (!silent) showToast(`雲端同步失敗：${err.message}`);
   } finally {
     state.isSyncing = false;
     updateSyncBadge();
-    renderSettingsSyncInfo();
+    renderSettingsAuthPanel();
   }
 }
 
-async function seedInitialData() {
-  const today = getLocalTodayString();
-  const seedMonths = loadLocalMonths();
-  state.months = seedMonths;
-  state.quickItems = loadQuickItems();
-  state.dirtyMonths = loadDirtyMonths();
+async function handleUserSignedIn(user) {
+  state.user = user;
+  updateSyncBadge();
+  renderSettingsAuthPanel();
 
-  // Pick today if within 2026-12 or if user already has logs, else load seed file
-  if (!state.months['2026-12']) {
-    try {
-      const res = await fetch('./data/diet_2026-12.json');
-      if (res.ok) {
-        const json = await res.json();
-        state.months['2026-12'] = json;
+  if (!user) return;
+
+  try {
+    const prefs = await pullUserPreferences(user.uid);
+    if (prefs?.customTargets) {
+      state.customTargets = {
+        ...DEFAULT_CUSTOM_TARGETS,
+        ...prefs.customTargets,
+        A: { ...DEFAULT_CUSTOM_TARGETS.A, ...(prefs.customTargets.A || {}) },
+        B: { ...DEFAULT_CUSTOM_TARGETS.B, ...(prefs.customTargets.B || {}) },
+        C: { ...DEFAULT_CUSTOM_TARGETS.C, ...(prefs.customTargets.C || {}) }
+      };
+      localStorage.setItem(STORAGE_TARGETS_KEY, JSON.stringify(state.customTargets));
+    }
+    if (Array.isArray(prefs?.quickItems) && prefs.quickItems.length) {
+      state.quickItems = prefs.quickItems;
+      localStorage.setItem(STORAGE_QUICK_KEY, JSON.stringify(state.quickItems));
+    }
+
+    const ym = getYearMonth(state.selectedDate);
+    const cloudMonth = await pullUserMonth(user.uid, ym);
+    const localMonth = state.months[ym];
+
+    if (cloudMonth) {
+      // Cloud wins unless there are unsynced local dirty edits newer than cloud
+      if (state.dirtyMonths.has(ym) && hasAnyDataInMonth(localMonth)) {
+        await pushUserMonth(user.uid, ym, localMonth);
+        state.dirtyMonths.delete(ym);
+        saveDirtyMonths();
+      } else {
+        state.months[ym] = cloudMonth;
         saveLocalMonths();
       }
-    } catch {
-      // Ignore fetch failure offline
+    } else if (hasAnyDataInMonth(localMonth)) {
+      // First-login seamless migration of local guest records
+      for (const localYm of Object.keys(state.months)) {
+        if (hasAnyDataInMonth(state.months[localYm])) {
+          await pushUserMonth(user.uid, localYm, state.months[localYm]);
+          state.dirtyMonths.delete(localYm);
+        }
+      }
+      saveDirtyMonths();
+      showToast('已自動將本機紀錄遷移至你的 Google 私人雲端！');
     }
-  }
 
-  // Default selectedDate: today if >= 2026-12-05, else 2026-12-05
-  if (today >= '2026-12-05') {
-    state.selectedDate = today;
-    state.calendarMonth = getYearMonth(today);
-    state.calendarSelectedDate = today;
-  } else {
-    state.selectedDate = '2026-12-05';
-    state.calendarMonth = '2026-12';
-    state.calendarSelectedDate = '2026-12-05';
+    state.deviceSettings.lastSyncedAt = new Date().toISOString();
+    saveDeviceSettings(state.deviceSettings);
+    updateSyncBadge();
+    renderCurrentView();
+    renderSettingsAuthPanel();
+    renderSettingsQuickList();
+    fillCustomTargetInputs();
+  } catch (err) {
+    showToast(`讀取雲端資料失敗：${err.message}`);
   }
 }
 
@@ -291,10 +363,10 @@ function shiftDate(dateStr, deltaDays) {
 
 function updateHeader() {
   const day = getDayRecord(state.selectedDate);
-  const tierCfg = TIER_CONFIGS[day.tier || 'B'];
+  const tierConfigs = getTierConfigs();
+  const tierCfg = tierConfigs[day.tier || 'B'];
   document.getElementById('header-date-title').textContent = formatChineseDate(state.selectedDate);
-  const badge = document.getElementById('header-tier-badge');
-  badge.textContent = tierCfg.badge;
+  document.getElementById('header-tier-badge').textContent = tierCfg.badge;
   updateSyncBadge();
 }
 
@@ -302,7 +374,6 @@ function updateSyncBadge() {
   const btn = document.getElementById('sync-status-btn');
   const dot = document.getElementById('sync-dot');
   const lbl = document.getElementById('sync-label');
-  const hasCloud = Boolean(state.settings.githubToken && state.settings.githubRepo);
   const pendingCount = state.dirtyMonths.size;
 
   btn.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-label text-label-sm border';
@@ -310,18 +381,18 @@ function updateSyncBadge() {
     btn.classList.add('bg-secondary-container', 'text-on-secondary-container', 'border-secondary/30');
     dot.className = 'w-2 h-2 rounded-full bg-secondary animate-pulse';
     lbl.textContent = '同步中...';
-  } else if (!state.isOnline || (pendingCount > 0 && hasCloud)) {
+  } else if (!state.user) {
+    btn.classList.add('bg-surface-container-low', 'text-on-surface-variant', 'border-outline-variant');
+    dot.className = 'w-2 h-2 rounded-full bg-outline';
+    lbl.textContent = '未登入';
+  } else if (!state.isOnline || pendingCount > 0) {
     btn.classList.add('bg-warning-container', 'text-on-warning-container', 'border-warning/40');
     dot.className = 'w-2 h-2 rounded-full bg-warning';
     lbl.textContent = pendingCount > 0 ? `待同步 (${pendingCount})` : '離線暫存';
-  } else if (!hasCloud) {
-    btn.classList.add('bg-surface-container-low', 'text-on-surface-variant', 'border-outline-variant');
-    dot.className = 'w-2 h-2 rounded-full bg-outline';
-    lbl.textContent = '本機模式';
   } else {
     btn.classList.add('bg-success-container', 'text-on-success-container', 'border-success/25');
     dot.className = 'w-2 h-2 rounded-full bg-success';
-    lbl.textContent = '已同步';
+    lbl.textContent = '雲端已同步';
   }
 }
 
@@ -354,17 +425,19 @@ function setActiveTab(tab) {
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-// ---------- Computed Snap Nutrition ----------
+// ---------- Computed Snap Nutrition & Hydration ----------
 
 function computeSnapMacros() {
   const s = state.snap;
+  const mult = Number(s.portionMult) || 1;
+  const waterEqMl = Math.max(0, Math.round((Number(s.liquidMl) || 0) * (Number(s.hydrationFactor) || 0) * mult));
+
   if (s.manualOverride) {
-    return { ...s.manualOverride };
+    return { ...s.manualOverride, waterEqMl: s.manualOverride.waterEqMl ?? waterEqMl };
   }
   const b = s.baseMacros;
   const oil = OIL_MODIFIERS[s.oilKey] || OIL_MODIFIERS.normal;
   const sauce = SAUCE_MODIFIERS[s.sauceKey] || SAUCE_MODIFIERS.half;
-  const mult = Number(s.portionMult) || 1;
 
   const p = Math.max(0, Math.round(b.p * mult));
   const c = Math.max(0, Math.round((b.c + sauce.cDelta) * mult));
@@ -372,36 +445,49 @@ function computeSnapMacros() {
   const f = Math.max(0, Math.round((fAfterOil + sauce.fDelta) * mult));
   const fiber = Math.max(0, Math.round(b.fiber * mult));
 
-  // Recompute kcal delta from base macros adjusted by oil/sauce + portion multiplier
   const baseKcalAtOne = b.kcal + (fAfterOil - b.f) * 9 + sauce.cDelta * 4 + sauce.fDelta * 9;
   const kcal = Math.max(0, Math.round(baseKcalAtOne * mult));
 
-  return { kcal, p, c, f, fiber };
+  return { kcal, p, c, f, fiber, waterEqMl };
 }
 
 // ---------- View 1: Today Dashboard ----------
 
 function renderTodayView() {
   const day = getDayRecord(state.selectedDate);
-  const tierCfg = TIER_CONFIGS[day.tier || 'B'];
+  const tierConfigs = getTierConfigs();
+  const tierCfg = tierConfigs[day.tier || 'B'];
   const totals = sumDayMacros(day);
-  const waterMl = Number(day.waterMl) || 0;
-  const waterPct = Math.round((waterMl / tierCfg.water) * 100);
-  const waterOver = waterMl - tierCfg.water;
+  const waterPct = Math.round((totals.totalWaterMl / tierCfg.water) * 100);
+  const waterOver = totals.totalWaterMl - tierCfg.water;
   const isEmpty = day.meals.length === 0;
 
   const kcalPct = Math.min(100, Math.round((totals.kcal / tierCfg.kcal) * 100));
   const ringOffset = (314.16 * (1 - kcalPct / 100)).toFixed(1);
   const kcalRemain = tierCfg.kcal - totals.kcal;
 
-  const fatStatus = totals.f > FIXED_TARGETS.fMax
+  const fatStatus = totals.f > tierCfg.fMax
     ? 'over'
-    : totals.f >= FIXED_TARGETS.fWarn
+    : totals.f >= tierCfg.fWarn
       ? 'warn'
       : 'ok';
 
   const fatBarColor = fatStatus === 'over' ? 'bg-error' : fatStatus === 'warn' ? 'bg-warning' : 'bg-primary';
   const fatTextColor = fatStatus === 'over' ? 'text-error' : fatStatus === 'warn' ? 'text-on-warning-container' : 'text-on-surface';
+
+  const loginPromptBanner = !state.user
+    ? `
+      <section class="bg-primary-container/70 border border-primary/25 rounded-lg p-gutter-md flex items-center justify-between gap-gutter-sm">
+        <div class="flex flex-col gap-0.5">
+          <span class="font-label text-label-lg text-on-primary-container">目前為本機訪客試用模式</span>
+          <span class="font-body text-xs text-on-primary-container/80">登入 Google 帳號即可跨裝置隱私存檔</span>
+        </div>
+        <button id="banner-google-signin-btn" type="button" class="shrink-0 bg-primary text-on-primary px-3 py-1.5 rounded-full font-label text-label-sm shadow-sm hover:opacity-95">
+          Google 登入
+        </button>
+      </section>
+    `
+    : '';
 
   const heroSection = isEmpty
     ? `
@@ -448,7 +534,7 @@ function renderTodayView() {
           </div>
 
           <div class="col-span-7 flex flex-col gap-gutter-sm">
-            ${renderMacroBar('蛋白質', totals.p, tierCfg.p, 'g', totals.p >= tierCfg.p ? 'bg-primary' : 'bg-primary', totals.p >= tierCfg.p ? '達標!' : `缺 ${tierCfg.p - totals.p}g`, totals.p >= tierCfg.p ? 'bg-primary-container text-on-primary-container' : '')}
+            ${renderMacroBar('蛋白質', totals.p, tierCfg.p, 'g', 'bg-primary', totals.p >= tierCfg.p ? '達標!' : `缺 ${tierCfg.p - totals.p}g`, totals.p >= tierCfg.p ? 'bg-primary-container text-on-primary-container' : '')}
             ${renderMacroBar('碳水', totals.c, tierCfg.c, 'g', 'bg-secondary', '', '')}
             <div class="flex flex-col gap-1">
               <div class="flex items-center justify-between gap-1">
@@ -470,10 +556,10 @@ function renderTodayView() {
           </div>
         </div>
 
-        ${(totals.f >= FIXED_TARGETS.fWarn && totals.p < FIXED_TARGETS.p) ? `
+        ${(totals.f >= tierCfg.fWarn && totals.p < tierCfg.p) ? `
           <button type="button" id="fat-alert-rescue-btn" role="alert" class="w-full text-left bg-warning-container border border-warning/45 rounded-DEFAULT p-gutter-md flex items-center justify-between gap-gutter-sm hover:opacity-95">
             <span class="font-label text-label-lg text-on-warning-container text-balance">
-              ⚠️ 脂肪已達 ${totals.f}/${tierCfg.f}g（蛋白仍缺 ${FIXED_TARGETS.p - totals.p}g）！點此看零油自煮補救方案 →
+              ⚠️ 脂肪已達 ${totals.f}/${tierCfg.f}g（蛋白仍缺 ${tierCfg.p - totals.p}g）！點此看零油自煮補救方案 →
             </span>
           </button>
         ` : ''}
@@ -482,7 +568,9 @@ function renderTodayView() {
 
   const mealCardsHtml = day.meals.length === 0
     ? ''
-    : day.meals.map((meal) => `
+    : day.meals.map((meal) => {
+      const weq = inferMealWaterEq(meal);
+      return `
       <button type="button" data-edit-meal="${escapeHtml(meal.id)}" class="w-full text-left bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex items-center gap-gutter-md hover:border-primary/40 transition-colors">
         ${meal.thumbnail
           ? `<img src="${escapeHtml(meal.thumbnail)}" alt="${escapeHtml(meal.title)}" class="w-16 h-16 rounded-md object-cover shrink-0 border border-outline-variant" />`
@@ -496,17 +584,20 @@ function renderTodayView() {
             <span class="material-symbols-outlined text-[16px] text-on-surface-variant/60">edit</span>
           </div>
           <h3 class="font-title text-title-md text-on-surface line-clamp-2">${escapeHtml(meal.title)}</h3>
-          <p class="font-mono text-mono-sm text-primary tabular-nums">${meal.kcal.toLocaleString()} kcal · P${meal.p} · C${meal.c} · F${meal.f} · 纖${meal.fiber}</p>
+          <p class="font-mono text-mono-sm text-primary tabular-nums">${meal.kcal.toLocaleString()} kcal · P${meal.p} · C${meal.c} · F${meal.f} · 纖${meal.fiber}${weq > 0 ? ` · 💧+${weq}ml` : ''}</p>
         </div>
       </button>
-    `).join('');
+    `;
+    }).join('');
 
   return `
+    ${loginPromptBanner}
+
     <!-- A / B / C Training Day Switcher -->
     <section aria-label="訓練強度切換" class="flex flex-col gap-1.5">
       <div role="tablist" aria-label="訓練日切換" class="grid grid-cols-3 gap-gutter-xs bg-surface-container-low p-gutter-xs rounded-full border border-outline-variant">
         ${['A', 'B', 'C'].map((k) => {
-          const cfg = TIER_CONFIGS[k];
+          const cfg = tierConfigs[k];
           const active = (day.tier || 'B') === k;
           return `
             <button role="tab" type="button" data-tier-switch="${k}" aria-selected="${active}" class="py-1.5 px-gutter-sm rounded-full font-label text-label-lg transition-colors ${active ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-on-surface'}">
@@ -520,21 +611,25 @@ function renderTodayView() {
 
     ${heroSection}
 
-    <!-- Hydration Widget (Uncapped, No Electrolyte Button) -->
+    <!-- Hydration Widget (Plain Water + Meal Hydration Split, Uncapped) -->
     <section aria-label="每日補水" class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-gutter-xs">
           <span class="material-symbols-outlined text-secondary text-[18px]" aria-hidden="true">water_drop</span>
           <span class="font-label text-label-lg text-on-surface">每日補水</span>
-          <span class="font-mono text-mono-md text-on-secondary-container tabular-nums">${waterMl.toLocaleString()} / ${tierCfg.water.toLocaleString()} ml</span>
+          <span id="hydration-total-text" class="font-mono text-mono-md text-on-secondary-container tabular-nums">${totals.totalWaterMl.toLocaleString()} / ${tierCfg.water.toLocaleString()} ml</span>
         </div>
-        <span class="font-mono text-mono-sm ${waterOver > 0 ? 'text-primary font-bold' : 'text-on-surface-variant'} tabular-nums">
+        <span id="hydration-pct-text" class="font-mono text-mono-sm ${waterOver > 0 ? 'text-primary font-bold' : 'text-on-surface-variant'} tabular-nums">
           ${waterOver > 0 ? `${waterPct}% · 超標 +${waterOver.toLocaleString()} ml` : `${waterPct}%`}
         </span>
       </div>
-      <div class="w-full h-2 bg-surface-container-low rounded-full overflow-hidden">
-        <div class="h-full ${waterOver >= 0 ? 'bg-primary' : 'bg-secondary'} rounded-full transition-all duration-300" style="width: ${Math.min(100, waterPct)}%;"></div>
+      <div class="w-full h-2 bg-surface-container-low rounded-full overflow-hidden flex items-center">
+        <div class="h-full bg-secondary transition-all duration-300" style="width: ${Math.min(100, Math.round((totals.plainWaterMl / tierCfg.water) * 100))}%;"></div>
+        <div class="h-full bg-primary/50 transition-all duration-300" style="width: ${Math.max(0, Math.min(100 - Math.round((totals.plainWaterMl / tierCfg.water) * 100), Math.round((totals.mealWaterMl / tierCfg.water) * 100)))}%;"></div>
       </div>
+      <p id="hydration-split-text" class="font-mono text-[11px] text-on-surface-variant tabular-nums">
+        純水 ${totals.plainWaterMl.toLocaleString()} ml ＋ 餐飲折算 ${totals.mealWaterMl.toLocaleString()} ml
+      </p>
       <div class="grid grid-cols-5 gap-gutter-sm">
         <button type="button" data-water-delta="250" class="col-span-2 bg-surface-container-low border border-outline-variant text-on-surface py-1.5 px-gutter-sm rounded-full font-mono text-mono-md tabular-nums hover:border-secondary/50 active:scale-95 transition-transform">
           +250ml
@@ -542,13 +637,13 @@ function renderTodayView() {
         <button type="button" data-water-delta="500" class="col-span-2 bg-secondary-container text-on-secondary-container border border-secondary/30 py-1.5 px-gutter-sm rounded-full font-mono text-mono-md tabular-nums hover:opacity-90 active:scale-95 transition-transform">
           +500ml
         </button>
-        <button type="button" data-water-delta="-250" aria-label="減少 250ml" class="col-span-1 bg-surface-container border border-outline-variant text-on-surface-variant py-1.5 px-1 rounded-full font-mono text-mono-sm tabular-nums hover:text-error active:scale-95 transition-transform">
+        <button type="button" data-water-delta="-250" aria-label="減少純水 250ml" class="col-span-1 bg-surface-container border border-outline-variant text-on-surface-variant py-1.5 px-1 rounded-full font-mono text-mono-sm tabular-nums hover:text-error active:scale-95 transition-transform">
           -250
         </button>
       </div>
     </section>
 
-    <!-- 1-Tap Quick-Add Protein Bar -->
+    <!-- 1-Tap Quick-Add Bar -->
     <section id="quick-add-section" aria-label="一鍵快速補記">
       <div class="flex items-center justify-between mb-gutter-xs">
         <h2 class="font-label text-label-lg text-on-surface-variant">一鍵快速加餐</h2>
@@ -598,8 +693,6 @@ function renderMacroBar(label, current, target, unit, barColor, badgeText, badge
 function renderSnapView() {
   const s = state.snap;
   const computed = computeSnapMacros();
-  const oil = OIL_MODIFIERS[s.oilKey] || OIL_MODIFIERS.normal;
-  const sauce = SAUCE_MODIFIERS[s.sauceKey] || SAUCE_MODIFIERS.half;
 
   const photoZone = s.thumbnail
     ? `
@@ -634,7 +727,7 @@ function renderSnapView() {
         </div>
         <div class="flex flex-col gap-1">
           <h2 class="font-title text-title-md text-on-surface">拍照或選取相簿，AI 自動算營養</h2>
-          <p class="font-body text-body-md text-on-surface-variant text-xs">支援先壓縮成輕量縮圖再送 Gemini 估算，免等開電腦</p>
+          <p class="font-body text-body-md text-on-surface-variant text-xs">自動壓縮輕量縮圖並依補水係數拆算飲料／湯品補水量</p>
         </div>
         <div class="w-full grid grid-cols-2 gap-gutter-sm">
           <label class="cursor-pointer inline-flex items-center justify-center gap-1.5 bg-primary text-on-primary py-gutter-sm px-gutter-sm rounded-full font-label text-label-lg shadow-sm hover:opacity-95">
@@ -693,14 +786,13 @@ function renderSnapView() {
           </div>
         </div>
 
-        <!-- Integrated Dining Context Controls (Directly recalculate macros below) -->
+        <!-- Integrated Dining Context Controls -->
         <div class="bg-surface-container-low border border-outline-variant rounded-DEFAULT p-gutter-sm flex flex-col gap-gutter-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant">用餐情境微調（即時重算熱量與油脂）</span>
             ${s.manualOverride ? `<button type="button" id="reset-override-btn" class="font-label text-[11px] text-primary underline">恢復自動計算</button>` : ''}
           </div>
 
-          <!-- Cooking Oil -->
           <div class="flex flex-col gap-1">
             <span class="font-label text-[11px] text-on-surface-variant">烹調用油</span>
             <div class="grid grid-cols-3 gap-1">
@@ -712,7 +804,6 @@ function renderSnapView() {
             </div>
           </div>
 
-          <!-- Sauce -->
           <div class="flex flex-col gap-1">
             <span class="font-label text-[11px] text-on-surface-variant">醬汁／滷汁</span>
             <div class="grid grid-cols-3 gap-1">
@@ -724,7 +815,6 @@ function renderSnapView() {
             </div>
           </div>
 
-          <!-- Portion Multiplier Slider (Merged with solo/share context) -->
           <label class="flex flex-col gap-1 pt-0.5">
             <div class="flex items-center justify-between">
               <span class="font-label text-[11px] text-on-surface-variant">實際食用份量倍率</span>
@@ -737,6 +827,31 @@ function renderSnapView() {
               <span>1.5x 加大</span>
             </div>
           </label>
+        </div>
+
+        <!-- Integrated Hydration Factor Row -->
+        <div class="bg-secondary-container/40 border border-secondary/25 rounded-DEFAULT p-gutter-sm flex flex-col gap-gutter-xs">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-secondary-container">💧 飲品／湯品補水折算</span>
+            <span id="snap-water-eq-label" class="font-mono text-mono-sm text-secondary tabular-nums">折算 +${computed.waterEqMl} ml</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="flex items-center gap-1 bg-surface-container border border-outline-variant rounded-DEFAULT px-2 py-1">
+              <span class="font-label text-[11px] text-on-surface-variant">液體</span>
+              <input id="snap-liquid-input" type="number" min="0" max="2000" step="50" value="${s.liquidMl}" class="w-16 text-right bg-transparent border-0 p-0 font-mono text-mono-sm text-on-surface focus:ring-0" />
+              <span class="font-mono text-[11px] text-on-surface-variant">ml</span>
+            </label>
+            <div class="flex-1 grid grid-cols-2 gap-1">
+              ${HYDRATION_FACTORS.map((hf) => {
+                const active = Number(s.hydrationFactor) === hf.value;
+                return `
+                  <button type="button" data-snap-hfactor="${hf.value}" class="py-1 px-1.5 rounded-full font-label text-[11px] border ${active ? 'bg-secondary text-on-primary border-secondary' : 'bg-surface-container border-outline-variant text-on-surface-variant'}">
+                    ${hf.shortLabel}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
         </div>
 
         <!-- Editable 4 Macro Tiles -->
@@ -769,10 +884,9 @@ function renderSnapView() {
   return `
     ${photoZone}
 
-    <!-- Quick Text / Photo Hint Input (No separate flavor/portion memo field) -->
     <section class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
       <div class="flex items-center gap-2">
-        <input id="snap-hint-input" type="text" value="${escapeHtml(s.textHint)}" placeholder="沒拍照也可直接打字（例：雞腿便當飯吃一半）" class="flex-1 bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm text-body-md text-on-surface focus:border-primary focus:ring-0" />
+        <input id="snap-hint-input" type="text" value="${escapeHtml(s.textHint)}" placeholder="沒拍照也可直接打字（例：雞腿便當＋無糖綠茶）" class="flex-1 bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm text-body-md text-on-surface focus:border-primary focus:ring-0" />
       </div>
       <div class="grid grid-cols-2 gap-gutter-sm">
         <button id="run-ai-analyze-btn" type="button" ${s.status === 'scanning' ? 'disabled' : ''} class="bg-primary text-on-primary py-2 px-gutter-sm rounded-full font-label text-label-lg shadow-sm hover:opacity-95 disabled:opacity-50">
@@ -794,19 +908,20 @@ function renderSnapView() {
   `;
 }
 
-// ---------- View 3: Rescue & Macro Simulator (NO useless bottom sliders) ----------
+// ---------- View 3: Rescue & Macro Simulator ----------
 
 function renderRescueView() {
   const day = getDayRecord(state.selectedDate);
-  const tierCfg = TIER_CONFIGS[day.tier || 'B'];
+  const tierConfigs = getTierConfigs();
+  const tierCfg = tierConfigs[day.tier || 'B'];
   const totals = sumDayMacros(day);
 
   const rem = {
     kcal: Math.max(0, tierCfg.kcal - totals.kcal),
-    p: Math.max(0, FIXED_TARGETS.p - totals.p),
+    p: Math.max(0, tierCfg.p - totals.p),
     c: Math.max(0, tierCfg.c - totals.c),
     f: Math.max(0, tierCfg.f - totals.f),
-    fiber: Math.max(0, FIXED_TARGETS.fiber - totals.fiber)
+    fiber: Math.max(0, tierCfg.fiber - totals.fiber)
   };
 
   const recipes = state.rescue.aiCards && state.rescue.aiCards.length
@@ -821,19 +936,17 @@ function renderRescueView() {
   const addFib = preview ? preview.fiber : 0;
 
   const totalFatAfter = totals.f + addF;
-  const fatOverAfter = totalFatAfter > FIXED_TARGETS.fMax;
+  const fatOverAfter = totalFatAfter > tierCfg.fMax;
 
   const advisoryText = rem.f <= 10
     ? `今日脂肪只剩 ${rem.f}g！以下推薦優先避開高油脂，幫你補齊 ${rem.p}g 蛋白與 ${rem.c}g 碳水`
     : `今日還缺蛋白質 ${rem.p}g、碳水 ${rem.c}g、纖維 ${rem.fiber}g（脂肪尚餘 ${rem.f}g），已依此刻缺口自動配好份量`;
 
   return `
-    <!-- Top Tactical Advisory Banner -->
     <section role="alert" class="${rem.f <= 10 ? 'bg-warning-container border-warning/35 text-on-warning-container' : 'bg-primary-container border-primary/25 text-on-primary-container'} border rounded-lg p-gutter-md">
       <p class="font-label text-label-lg text-balance">${escapeHtml(advisoryText)}</p>
     </section>
 
-    <!-- Live Ghost-Preview Bar Card -->
     <section class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
       <div class="flex items-center justify-between">
         <span class="font-label text-label-lg text-on-surface">
@@ -844,13 +957,12 @@ function renderRescueView() {
         </span>
       </div>
 
-      ${renderGhostBar('蛋白質', totals.p, addP, FIXED_TARGETS.p, 'bg-primary', 'striped-sage', 'text-primary')}
+      ${renderGhostBar('蛋白質', totals.p, addP, tierCfg.p, 'bg-primary', 'striped-sage', 'text-primary')}
       ${renderGhostBar('碳水', totals.c, addC, tierCfg.c, 'bg-secondary', 'striped-sage', 'text-on-secondary-container')}
-      ${renderGhostBar(`脂肪 (上限 ${FIXED_TARGETS.fMax}g)`, totals.f, addF, tierCfg.f, totals.f >= FIXED_TARGETS.fWarn ? 'bg-warning' : 'bg-primary', fatOverAfter ? 'striped-warn' : 'striped-sage', fatOverAfter ? 'text-error font-bold' : 'text-on-warning-container')}
-      ${renderGhostBar('膳食纖維', totals.fiber, addFib, FIXED_TARGETS.fiber, 'bg-primary/70', 'striped-sage', 'text-on-surface-variant')}
+      ${renderGhostBar(`脂肪 (上限 ${tierCfg.fMax}g)`, totals.f, addF, tierCfg.f, totals.f >= tierCfg.fWarn ? 'bg-warning' : 'bg-primary', fatOverAfter ? 'striped-warn' : 'striped-sage', fatOverAfter ? 'text-error font-bold' : 'text-on-warning-container')}
+      ${renderGhostBar('膳食纖維', totals.fiber, addFib, tierCfg.fiber, 'bg-primary/70', 'striped-sage', 'text-on-surface-variant')}
     </section>
 
-    <!-- Source Toggle + Refresh Batch + AI Custom Trigger -->
     <section class="flex flex-col gap-gutter-sm">
       <div role="tablist" class="grid grid-cols-2 gap-gutter-xs bg-surface-container-low p-gutter-xs rounded-full border border-outline-variant">
         <button role="tab" type="button" data-rescue-source="home" aria-selected="${state.rescue.sourceType === 'home'}" class="py-1.5 px-gutter-sm rounded-full font-label text-label-sm ${state.rescue.sourceType === 'home' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-on-surface'}">
@@ -880,7 +992,6 @@ function renderRescueView() {
       ` : ''}
     </section>
 
-    <!-- Dynamic Rescue Recipe Cards -->
     <section aria-label="動態補救菜單推薦" class="flex flex-col gap-gutter-sm">
       ${recipes.map((r, idx) => `
         <article class="bg-surface-container border ${state.rescue.previewMeal?.id === r.id ? 'border-primary ring-1 ring-primary/30' : 'border-outline-variant'} rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
@@ -927,16 +1038,20 @@ function renderGhostBar(label, baseVal, addVal, targetVal, solidColor, ghostClas
   `;
 }
 
-// ---------- View 4: Calendar & Streaks (4 KPI cards: Protein, Fat, Water, Fiber) ----------
+// ---------- View 4: Calendar & Streaks ----------
 
 function renderCalendarView() {
   const ym = state.calendarMonth;
   const [year, month] = ym.split('-').map(Number);
   const monthData = ensureMonth(ym);
+  const tierConfigs = getTierConfigs();
+  const pTarget = tierConfigs.B.p;
+  const fMax = tierConfigs.B.fMax;
+  const fiberTarget = tierConfigs.B.fiber;
+
   const daysInMonth = new Date(year, month, 0).getDate();
   const firstDow = new Date(year, month - 1, 1).getDay();
 
-  // Compute monthly stats across logged days
   const loggedDates = Object.keys(monthData.days)
     .filter((d) => {
       const rec = monthData.days[d];
@@ -947,25 +1062,24 @@ function renderCalendarView() {
   let proteinStreak = 0;
   for (let i = loggedDates.length - 1; i >= 0; i--) {
     const t = sumDayMacros(monthData.days[loggedDates[i]]);
-    if (t.p >= FIXED_TARGETS.p) proteinStreak++;
+    if (t.p >= pTarget) proteinStreak++;
     else break;
   }
 
   const mealLoggedDays = loggedDates.filter((d) => (monthData.days[d].meals || []).length > 0);
-  const fatOkDays = mealLoggedDays.filter((d) => sumDayMacros(monthData.days[d]).f <= FIXED_TARGETS.fMax).length;
-  const fiberOkDays = mealLoggedDays.filter((d) => sumDayMacros(monthData.days[d]).fiber >= FIXED_TARGETS.fiber).length;
-  const waterLoggedDays = loggedDates.filter((d) => (monthData.days[d].waterMl || 0) > 0);
+  const fatOkDays = mealLoggedDays.filter((d) => sumDayMacros(monthData.days[d]).f <= fMax).length;
+  const fiberOkDays = mealLoggedDays.filter((d) => sumDayMacros(monthData.days[d]).fiber >= fiberTarget).length;
+  const waterLoggedDays = loggedDates.filter((d) => sumDayMacros(monthData.days[d]).totalWaterMl > 0);
   const waterOkDays = waterLoggedDays.filter((d) => {
     const rec = monthData.days[d];
-    const cfg = TIER_CONFIGS[rec.tier || 'B'];
-    return (rec.waterMl || 0) >= cfg.water;
+    const cfg = tierConfigs[rec.tier || 'B'];
+    return sumDayMacros(rec).totalWaterMl >= cfg.water;
   }).length;
 
   const fatRate = mealLoggedDays.length ? Math.round((fatOkDays / mealLoggedDays.length) * 100) : 0;
   const fiberRate = mealLoggedDays.length ? Math.round((fiberOkDays / mealLoggedDays.length) * 100) : 0;
   const waterRate = waterLoggedDays.length ? Math.round((waterOkDays / waterLoggedDays.length) * 100) : 0;
 
-  // Build calendar cells
   const cells = [];
   for (let i = 0; i < firstDow; i++) {
     cells.push('<div class="h-11"></div>');
@@ -980,9 +1094,9 @@ function renderCalendarView() {
 
     let cellStyle = 'bg-surface-container-low border-outline-variant text-on-surface-variant';
     if (hasMeals) {
-      if (totals.f > FIXED_TARGETS.fMax) {
+      if (totals.f > fMax) {
         cellStyle = 'bg-error-container border-error/40 text-on-error-container';
-      } else if (totals.p >= FIXED_TARGETS.p) {
+      } else if (totals.p >= pTarget) {
         cellStyle = 'bg-primary-container border-primary/35 text-on-primary-container';
       } else {
         cellStyle = 'bg-warning-container border-warning/40 text-on-warning-container';
@@ -997,22 +1111,20 @@ function renderCalendarView() {
     `);
   }
 
-  // Selected day detail
   const selDate = state.calendarSelectedDate;
   const selRec = monthData.days[selDate] || { tier: getDefaultTierForDate(selDate), waterMl: 0, meals: [] };
-  const selTier = TIER_CONFIGS[selRec.tier || 'B'];
+  const selTier = tierConfigs[selRec.tier || 'B'];
   const selTotals = sumDayMacros(selRec);
   const firstThumb = (selRec.meals || []).find((m) => m.thumbnail)?.thumbnail || '';
 
   return `
-    <!-- 2x2 KPI Grid (Protein Streak, Fat Control, Water Hit Rate, Fiber Hit Rate) -->
     <section aria-label="本月達標統計" class="grid grid-cols-2 gap-gutter-sm items-stretch">
       <article class="bg-primary-container border border-primary/25 rounded-lg p-gutter-md shadow-sm flex flex-col justify-between gap-1">
         <span class="font-label text-label-sm text-on-primary-container">🔥 蛋白質達標連勝</span>
         <span class="font-headline text-headline-lg text-primary tabular-nums">${proteinStreak} 天</span>
       </article>
       <article class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col justify-between gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">🛡️ 本月控油率 (≤65g)</span>
+        <span class="font-label text-label-sm text-on-surface-variant">🛡️ 本月控油率 (≤${fMax}g)</span>
         <span class="font-headline text-headline-lg text-secondary tabular-nums">${fatRate}%</span>
       </article>
       <article class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col justify-between gap-1">
@@ -1020,12 +1132,11 @@ function renderCalendarView() {
         <span class="font-headline text-headline-lg text-secondary tabular-nums">${waterRate}%</span>
       </article>
       <article class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col justify-between gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">🥗 纖維達標率 (≥25g)</span>
+        <span class="font-label text-label-sm text-on-surface-variant">🥗 纖維達標率 (≥${fiberTarget}g)</span>
         <span class="font-headline text-headline-lg text-primary tabular-nums">${fiberRate}%</span>
       </article>
     </section>
 
-    <!-- Monthly Calendar Heatmap -->
     <section class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-1">
@@ -1060,7 +1171,6 @@ function renderCalendarView() {
       </div>
     </section>
 
-    <!-- Selected Day Review Card -->
     <section class="bg-surface-container border border-outline-variant rounded-lg p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
       <div class="flex items-center gap-gutter-md">
         ${firstThumb
@@ -1075,7 +1185,7 @@ function renderCalendarView() {
             <span class="font-label text-label-sm text-primary">${selTier.badge}</span>
           </div>
           <p class="font-mono text-mono-md text-on-surface tabular-nums">${selTotals.kcal.toLocaleString()} / ${selTier.kcal.toLocaleString()} kcal</p>
-          <p class="font-mono text-mono-sm text-on-surface-variant tabular-nums">P${selTotals.p} · C${selTotals.c} · F${selTotals.f} · 纖${selTotals.fiber}g · 水${(selRec.waterMl || 0).toLocaleString()}ml</p>
+          <p class="font-mono text-mono-sm text-on-surface-variant tabular-nums">P${selTotals.p} · C${selTotals.c} · F${selTotals.f} · 纖${selTotals.fiber}g · 水${selTotals.totalWaterMl.toLocaleString()}ml</p>
         </div>
       </div>
       <button type="button" id="cal-jump-day-btn" class="w-full bg-surface-container-low border border-outline-variant text-primary py-1.5 rounded-full font-label text-label-sm hover:border-primary/40">
@@ -1106,6 +1216,8 @@ function renderCurrentView() {
 }
 
 function bindTodayEvents() {
+  document.getElementById('banner-google-signin-btn')?.addEventListener('click', triggerGoogleSignIn);
+
   document.querySelectorAll('[data-tier-switch]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const day = getDayRecord(state.selectedDate);
@@ -1131,6 +1243,7 @@ function bindTodayEvents() {
       if (!item) return;
       const day = getDayRecord(state.selectedDate);
       const mealId = `meal-${Date.now()}`;
+      const waterEqMl = inferMealWaterEq(item);
       day.meals.push({
         id: mealId,
         mealType: item.mealType || getDefaultMealTypeByHour(),
@@ -1141,7 +1254,10 @@ function bindTodayEvents() {
         c: item.c,
         f: item.f,
         fiber: item.fiber,
-        note: '1秒快加',
+        liquidMl: Number(item.liquidMl) || waterEqMl,
+        hydrationFactor: Number(item.hydrationFactor) || (waterEqMl > 0 ? 1.0 : 0),
+        waterEqMl,
+        note: waterEqMl > 0 ? `1秒快加（含補水 +${waterEqMl}ml）` : '1秒快加',
         thumbnail: '',
         createdAt: new Date().toISOString()
       });
@@ -1181,8 +1297,7 @@ function bindSnapEvents() {
       state.snap.aiMimeType = aiImg.mimeType;
       state.snap.status = 'idle';
       renderCurrentView();
-      // Auto-trigger AI analysis if API key is set
-      if (state.settings.geminiApiKey) {
+      if (state.deviceSettings.geminiApiKey) {
         runSnapAnalyze();
       }
     } catch {
@@ -1203,6 +1318,8 @@ function bindSnapEvents() {
     state.snap.hasDraft = true;
     state.snap.status = 'idle';
     state.snap.title = state.snap.textHint.trim() || '自訂餐點';
+    state.snap.liquidMl = 0;
+    state.snap.hydrationFactor = 0;
     state.snap.baseMacros = { kcal: 500, p: 30, c: 55, f: 15, fiber: 4 };
     state.snap.manualOverride = null;
     renderCurrentView();
@@ -1236,12 +1353,35 @@ function bindSnapEvents() {
     });
   });
 
+  document.getElementById('snap-liquid-input')?.addEventListener('input', (e) => {
+    state.snap.liquidMl = Math.max(0, Math.round(Number(e.target.value) || 0));
+    if (state.snap.liquidMl > 0 && state.snap.hydrationFactor === 0) {
+      state.snap.hydrationFactor = 0.8;
+    }
+    if (state.snap.manualOverride) {
+      state.snap.manualOverride.waterEqMl = Math.round(state.snap.liquidMl * state.snap.hydrationFactor * state.snap.portionMult);
+    }
+    const c = computeSnapMacros();
+    document.getElementById('snap-water-eq-label').textContent = `折算 +${c.waterEqMl} ml`;
+  });
+
+  document.querySelectorAll('[data-snap-hfactor]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.snap.hydrationFactor = Number(btn.dataset.snapHfactor);
+      if (state.snap.manualOverride) {
+        state.snap.manualOverride.waterEqMl = Math.round(state.snap.liquidMl * state.snap.hydrationFactor * state.snap.portionMult);
+      }
+      renderCurrentView();
+    });
+  });
+
   document.getElementById('snap-portion-slider')?.addEventListener('input', (e) => {
     state.snap.portionMult = Number(e.target.value);
     state.snap.manualOverride = null;
     const computed = computeSnapMacros();
     document.getElementById('snap-mult-label').textContent = `${state.snap.portionMult.toFixed(1)}x ${state.snap.portionMult <= 0.6 ? '(約一半/分食)' : state.snap.portionMult >= 1.3 ? '(加大份量)' : '(一人獨享)'}`;
     document.getElementById('snap-kcal-input').value = computed.kcal;
+    document.getElementById('snap-water-eq-label').textContent = `折算 +${computed.waterEqMl} ml`;
     document.querySelectorAll('[data-macro-field]').forEach((inp) => {
       inp.value = computed[inp.dataset.macroField];
     });
@@ -1272,6 +1412,10 @@ function bindSnapEvents() {
     const day = getDayRecord(state.selectedDate);
     const oilLabel = OIL_MODIFIERS[state.snap.oilKey]?.label || '';
     const sauceLabel = SAUCE_MODIFIERS[state.snap.sauceKey]?.label || '';
+    const waterNote = finalMacros.waterEqMl > 0
+      ? `・補水+${finalMacros.waterEqMl}ml(${state.snap.liquidMl}ml×${state.snap.hydrationFactor}x)`
+      : '';
+
     day.meals.push({
       id: `meal-${Date.now()}`,
       mealType: state.snap.mealType,
@@ -1282,14 +1426,16 @@ function bindSnapEvents() {
       c: finalMacros.c,
       f: finalMacros.f,
       fiber: finalMacros.fiber,
-      note: state.snap.manualOverride
+      liquidMl: Math.round(state.snap.liquidMl * state.snap.portionMult),
+      hydrationFactor: state.snap.hydrationFactor,
+      waterEqMl: finalMacros.waterEqMl,
+      note: (state.snap.manualOverride
         ? '手動微調定案'
-        : `${oilLabel}・${sauceLabel}・${state.snap.portionMult.toFixed(1)}x`,
+        : `${oilLabel}・${sauceLabel}・${state.snap.portionMult.toFixed(1)}x`) + waterNote,
       thumbnail: state.snap.thumbnail || '',
       createdAt: new Date().toISOString()
     });
     markMonthDirty(getYearMonth(state.selectedDate));
-    // Reset snap draft
     state.snap = {
       ...state.snap,
       status: 'idle',
@@ -1302,6 +1448,8 @@ function bindSnapEvents() {
       oilKey: 'normal',
       sauceKey: 'half',
       portionMult: 1.0,
+      liquidMl: 0,
+      hydrationFactor: 0,
       manualOverride: null
     };
     showToast('已寫入今日紀錄！');
@@ -1320,8 +1468,8 @@ async function runSnapAnalyze() {
 
   try {
     const res = await analyzeMealWithGemini({
-      apiKey: state.settings.geminiApiKey,
-      model: state.settings.geminiModel,
+      apiKey: state.deviceSettings.geminiApiKey,
+      model: state.deviceSettings.geminiModel,
       imageBase64: state.snap.aiBase64,
       mimeType: state.snap.aiMimeType,
       textHint: state.snap.textHint.trim(),
@@ -1335,6 +1483,8 @@ async function runSnapAnalyze() {
     state.snap.oilKey = res.source === '自煮' ? 'low' : 'normal';
     state.snap.sauceKey = 'half';
     state.snap.portionMult = 1.0;
+    state.snap.liquidMl = res.liquidMl;
+    state.snap.hydrationFactor = res.hydrationFactor;
     state.snap.baseMacros = {
       kcal: res.kcal,
       p: res.p,
@@ -1352,14 +1502,15 @@ async function runSnapAnalyze() {
 
 function bindRescueEvents() {
   const day = getDayRecord(state.selectedDate);
-  const tierCfg = TIER_CONFIGS[day.tier || 'B'];
+  const tierConfigs = getTierConfigs();
+  const tierCfg = tierConfigs[day.tier || 'B'];
   const totals = sumDayMacros(day);
   const rem = {
     kcal: Math.max(0, tierCfg.kcal - totals.kcal),
-    p: Math.max(0, FIXED_TARGETS.p - totals.p),
+    p: Math.max(0, tierCfg.p - totals.p),
     c: Math.max(0, tierCfg.c - totals.c),
     f: Math.max(0, tierCfg.f - totals.f),
-    fiber: Math.max(0, FIXED_TARGETS.fiber - totals.fiber)
+    fiber: Math.max(0, tierCfg.fiber - totals.fiber)
   };
   const currentList = state.rescue.aiCards && state.rescue.aiCards.length
     ? state.rescue.aiCards
@@ -1391,7 +1542,7 @@ function bindRescueEvents() {
   });
 
   document.getElementById('rescue-ai-go-btn')?.addEventListener('click', async () => {
-    if (!state.settings.geminiApiKey) {
+    if (!state.deviceSettings.geminiApiKey) {
       showToast('請先點右上角設定 Gemini API Key');
       return;
     }
@@ -1399,8 +1550,8 @@ function bindRescueEvents() {
     renderCurrentView();
     try {
       const aiList = await generateRescueMealsWithGemini({
-        apiKey: state.settings.geminiApiKey,
-        model: state.settings.geminiModel,
+        apiKey: state.deviceSettings.geminiApiKey,
+        model: state.deviceSettings.geminiModel,
         rem,
         sourceType: state.rescue.sourceType,
         userHint: state.rescue.aiHint.trim()
@@ -1440,6 +1591,9 @@ function bindRescueEvents() {
         c: picked.c,
         f: picked.f,
         fiber: picked.fiber,
+        liquidMl: picked.liquidMl || 0,
+        hydrationFactor: picked.hydrationFactor || 0,
+        waterEqMl: picked.waterEqMl || 0,
         note: `採用補救方案：${picked.badge}`,
         thumbnail: '',
         createdAt: new Date().toISOString()
@@ -1487,6 +1641,7 @@ function openMealEditModal(mealId) {
   const day = getDayRecord(state.selectedDate);
   const meal = day.meals.find((m) => m.id === mealId);
   if (!meal) return;
+  const weq = inferMealWaterEq(meal);
 
   const modal = document.getElementById('meal-edit-modal');
   const body = document.getElementById('edit-meal-body');
@@ -1495,12 +1650,13 @@ function openMealEditModal(mealId) {
       <span class="font-label text-label-sm text-on-surface-variant">餐點內容</span>
       <input id="em-title" type="text" value="${escapeHtml(meal.title)}" class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm text-body-md" />
     </label>
-    <div class="grid grid-cols-5 gap-1.5">
-      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-on-surface-variant">kcal</span><input id="em-kcal" type="number" value="${meal.kcal}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" /></label>
-      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-primary">蛋白g</span><input id="em-p" type="number" value="${meal.p}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" /></label>
-      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-secondary">碳水g</span><input id="em-c" type="number" value="${meal.c}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" /></label>
-      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-warning">脂肪g</span><input id="em-f" type="number" value="${meal.f}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" /></label>
-      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-on-surface-variant">纖維g</span><input id="em-fib" type="number" value="${meal.fiber}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" /></label>
+    <div class="grid grid-cols-3 gap-1.5">
+      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-on-surface-variant">熱量 kcal</span><input id="em-kcal" type="number" value="${meal.kcal}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" /></label>
+      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-primary">蛋白 g</span><input id="em-p" type="number" value="${meal.p}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" /></label>
+      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-secondary">碳水 g</span><input id="em-c" type="number" value="${meal.c}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" /></label>
+      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-warning">脂肪 g</span><input id="em-f" type="number" value="${meal.f}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" /></label>
+      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-on-surface-variant">纖維 g</span><input id="em-fib" type="number" value="${meal.fiber}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" /></label>
+      <label class="flex flex-col gap-0.5"><span class="font-label text-[11px] text-secondary">折算補水 ml</span><input id="em-water" type="number" value="${weq}" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" /></label>
     </div>
     <div class="grid grid-cols-2 gap-gutter-sm pt-2">
       <button id="em-delete-btn" type="button" class="bg-error-container text-on-error-container border border-error/30 py-2 rounded-full font-label text-label-lg">
@@ -1522,6 +1678,7 @@ function openMealEditModal(mealId) {
     meal.c = Math.max(0, Math.round(Number(document.getElementById('em-c').value) || 0));
     meal.f = Math.max(0, Math.round(Number(document.getElementById('em-f').value) || 0));
     meal.fiber = Math.max(0, Math.round(Number(document.getElementById('em-fib').value) || 0));
+    meal.waterEqMl = Math.max(0, Math.round(Number(document.getElementById('em-water').value) || 0));
     modal.classList.add('hidden');
     modal.classList.remove('flex');
     markMonthDirty(getYearMonth(state.selectedDate));
@@ -1539,15 +1696,125 @@ function openMealEditModal(mealId) {
   };
 }
 
-// ---------- Settings Modal ----------
+// ---------- Settings Modal & Auth Panel ----------
+
+async function triggerGoogleSignIn() {
+  try {
+    await signInWithGoogle();
+    showToast('Google 帳號登入成功！');
+  } catch (err) {
+    showToast(err.message);
+    showSettingsFeedback(err.message, true);
+  }
+}
+
+function renderSettingsAuthPanel() {
+  const timeEl = document.getElementById('settings-sync-time');
+  const panel = document.getElementById('auth-account-panel');
+  if (!panel || !timeEl) return;
+
+  if (!state.user) {
+    timeEl.textContent = '未登入（僅本機）';
+    panel.innerHTML = `
+      <p class="font-body text-xs text-on-surface-variant leading-relaxed">
+        登入 Google 帳號後，你的飲食紀錄與營養目標會加密隔離開來並自動雲端備份，別人完全看不到。
+      </p>
+      <button id="modal-google-signin-btn" type="button" class="w-full bg-primary text-on-primary py-gutter-sm px-gutter-md rounded-full font-label text-label-lg shadow-sm hover:opacity-95">
+        使用 Google 帳號登入
+      </button>
+    `;
+    document.getElementById('modal-google-signin-btn')?.addEventListener('click', triggerGoogleSignIn);
+    return;
+  }
+
+  if (state.deviceSettings.lastSyncedAt) {
+    const dt = new Date(state.deviceSettings.lastSyncedAt);
+    timeEl.textContent = `上次同步：${dt.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' })}`;
+  } else {
+    timeEl.textContent = '已登入雲端';
+  }
+
+  panel.innerHTML = `
+    <div class="flex items-center gap-gutter-sm bg-surface-container border border-outline-variant rounded-DEFAULT p-gutter-sm">
+      ${state.user.photoURL
+        ? `<img src="${escapeHtml(state.user.photoURL)}" alt="頭像" class="w-9 h-9 rounded-full border border-outline-variant shrink-0" />`
+        : `<div class="w-9 h-9 rounded-full bg-primary-container text-primary flex items-center justify-center font-label text-sm shrink-0">${escapeHtml((state.user.displayName || 'U').slice(0, 1))}</div>`
+      }
+      <div class="min-w-0 flex-1">
+        <p class="font-label text-label-lg text-on-surface truncate">${escapeHtml(state.user.displayName || '已登入使用者')}</p>
+        <p class="font-mono text-[11px] text-on-surface-variant truncate">${escapeHtml(state.user.email || state.user.uid)}</p>
+      </div>
+      <button id="modal-signout-btn" type="button" class="text-xs font-label text-on-surface-variant hover:text-error px-2 py-1">
+        登出
+      </button>
+    </div>
+    <div class="grid grid-cols-2 gap-gutter-sm">
+      <button id="cloud-pull-btn" type="button" class="bg-surface-container border border-outline-variant text-on-surface py-1.5 px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
+        從雲端重整
+      </button>
+      <button id="manual-sync-btn" type="button" class="bg-primary text-on-primary py-1.5 px-gutter-sm rounded-full font-label text-label-sm shadow-sm hover:opacity-95">
+        立即同步雲端
+      </button>
+    </div>
+  `;
+
+  document.getElementById('modal-signout-btn')?.addEventListener('click', async () => {
+    await signOutUser();
+    state.user = null;
+    updateSyncBadge();
+    renderSettingsAuthPanel();
+    renderCurrentView();
+    showToast('已登出 Google 帳號');
+  });
+
+  document.getElementById('cloud-pull-btn')?.addEventListener('click', async () => {
+    const ym = getYearMonth(state.selectedDate);
+    try {
+      const cloudMonth = await pullUserMonth(state.user.uid, ym);
+      if (!cloudMonth) {
+        showSettingsFeedback(`雲端尚無 ${ym} 資料`);
+        return;
+      }
+      state.months[ym] = cloudMonth;
+      state.dirtyMonths.delete(ym);
+      saveLocalMonths();
+      saveDirtyMonths();
+      renderCurrentView();
+      showSettingsFeedback(`✅ 已從雲端更新 ${ym} 紀錄`);
+    } catch (err) {
+      showSettingsFeedback(`❌ 讀取失敗：${err.message}`, true);
+    }
+  });
+
+  document.getElementById('manual-sync-btn')?.addEventListener('click', async () => {
+    await syncDirtyMonths(false);
+    if (state.dirtyMonths.size === 0) {
+      showSettingsFeedback('✅ 已同步至 Firebase 私人雲端');
+    }
+  });
+}
+
+function fillCustomTargetInputs() {
+  const ct = state.customTargets;
+  document.getElementById('ct-p').value = ct.p;
+  document.getElementById('ct-f').value = ct.f;
+  document.getElementById('ct-fiber').value = ct.fiber;
+  document.getElementById('ct-a-kcal').value = ct.A.kcal;
+  document.getElementById('ct-a-c').value = ct.A.c;
+  document.getElementById('ct-a-w').value = ct.A.water;
+  document.getElementById('ct-b-kcal').value = ct.B.kcal;
+  document.getElementById('ct-b-c').value = ct.B.c;
+  document.getElementById('ct-b-w').value = ct.B.water;
+  document.getElementById('ct-c-kcal').value = ct.C.kcal;
+  document.getElementById('ct-c-c').value = ct.C.c;
+  document.getElementById('ct-c-w').value = ct.C.water;
+}
 
 function openSettingsModal() {
-  document.getElementById('set-gemini-key').value = state.settings.geminiApiKey;
-  document.getElementById('set-gemini-model').value = state.settings.geminiModel;
-  document.getElementById('set-gh-token').value = state.settings.githubToken;
-  document.getElementById('set-gh-repo').value = state.settings.githubRepo;
-  document.getElementById('set-gh-branch').value = state.settings.githubBranch;
-  renderSettingsSyncInfo();
+  document.getElementById('set-gemini-key').value = state.deviceSettings.geminiApiKey;
+  document.getElementById('set-gemini-model').value = state.deviceSettings.geminiModel;
+  fillCustomTargetInputs();
+  renderSettingsAuthPanel();
   renderSettingsQuickList();
   const modal = document.getElementById('settings-modal');
   modal.classList.remove('hidden');
@@ -1560,28 +1827,19 @@ function closeSettingsModal() {
   modal.classList.remove('flex');
 }
 
-function renderSettingsSyncInfo() {
-  const el = document.getElementById('settings-sync-time');
-  if (!state.settings.githubToken || !state.settings.githubRepo) {
-    el.textContent = '尚未設定 GitHub';
-  } else if (state.settings.lastSyncedAt) {
-    const dt = new Date(state.settings.lastSyncedAt);
-    el.textContent = `上次同步：${dt.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' })}`;
-  } else {
-    el.textContent = '已設定・尚未同步';
-  }
-}
-
 function renderSettingsQuickList() {
   const list = document.getElementById('settings-quick-list');
-  list.innerHTML = state.quickItems.map((item) => `
-    <li class="flex items-center justify-between bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-xs">
-      <span class="font-body text-body-md text-on-surface">${escapeHtml(item.name)} · P${item.p}g / ${item.kcal}kcal</span>
-      <button type="button" data-del-quick="${escapeHtml(item.id)}" aria-label="移除項目" class="text-on-surface-variant hover:text-error">
-        <span class="material-symbols-outlined text-[18px]">delete</span>
-      </button>
-    </li>
-  `).join('');
+  list.innerHTML = state.quickItems.map((item) => {
+    const weq = inferMealWaterEq(item);
+    return `
+      <li class="flex items-center justify-between bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-xs">
+        <span class="font-body text-body-md text-on-surface">${escapeHtml(item.name)} · P${item.p}g / ${item.kcal}kcal${weq > 0 ? ` / 💧${weq}ml` : ''}</span>
+        <button type="button" data-del-quick="${escapeHtml(item.id)}" aria-label="移除項目" class="text-on-surface-variant hover:text-error">
+          <span class="material-symbols-outlined text-[18px]">delete</span>
+        </button>
+      </li>
+    `;
+  }).join('');
 
   list.querySelectorAll('[data-del-quick]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1595,6 +1853,7 @@ function renderSettingsQuickList() {
 
 function showSettingsFeedback(msg, isError = false) {
   const el = document.getElementById('settings-sync-feedback');
+  if (!el) return;
   el.textContent = msg;
   el.className = `text-xs font-label rounded-DEFAULT px-2.5 py-1.5 ${isError ? 'bg-error-container text-on-error-container' : 'bg-primary-container text-on-primary-container'}`;
   el.classList.remove('hidden');
@@ -1616,7 +1875,7 @@ function bindGlobalEvents() {
 
   document.getElementById('open-settings-btn').addEventListener('click', openSettingsModal);
   document.getElementById('sync-status-btn').addEventListener('click', () => {
-    if (state.dirtyMonths.size > 0 && state.settings.githubToken && state.settings.githubRepo && state.isOnline) {
+    if (state.user && state.dirtyMonths.size > 0 && state.isOnline) {
       syncDirtyMonths(false);
     } else {
       openSettingsModal();
@@ -1635,79 +1894,78 @@ function bindGlobalEvents() {
     });
   });
 
-  const collectSettingsFromInputs = () => {
-    state.settings = {
-      ...state.settings,
+  const collectDeviceSettings = () => {
+    state.deviceSettings = {
+      ...state.deviceSettings,
       geminiApiKey: document.getElementById('set-gemini-key').value.trim(),
-      geminiModel: document.getElementById('set-gemini-model').value,
-      githubToken: document.getElementById('set-gh-token').value.trim(),
-      githubRepo: document.getElementById('set-gh-repo').value.trim(),
-      githubBranch: document.getElementById('set-gh-branch').value.trim() || 'main'
+      geminiModel: document.getElementById('set-gemini-model').value
     };
-    saveSettings(state.settings);
-    updateSyncBadge();
-    renderSettingsSyncInfo();
+    saveDeviceSettings(state.deviceSettings);
   };
 
   document.getElementById('save-settings-btn').addEventListener('click', () => {
-    collectSettingsFromInputs();
-    showSettingsFeedback('金鑰與同步設定已儲存至本機');
+    collectDeviceSettings();
+    showToast('AI 設定已儲存至此手機');
   });
 
-  document.getElementById('test-conn-btn').addEventListener('click', async () => {
-    collectSettingsFromInputs();
-    const msgs = [];
+  document.getElementById('test-gemini-btn').addEventListener('click', async () => {
+    collectDeviceSettings();
     try {
-      if (state.settings.geminiApiKey) {
-        await testGeminiConnection({ apiKey: state.settings.geminiApiKey, model: state.settings.geminiModel });
-        msgs.push('Gemini 連線正常');
-      }
-      if (state.settings.githubToken && state.settings.githubRepo) {
-        const gh = await testGitHubConnection(state.settings);
-        msgs.push(`GitHub (${gh.fullName}) 正常`);
-      }
-      if (msgs.length === 0) {
-        showSettingsFeedback('請至少填寫 Gemini Key 或 GitHub 資訊再測試', true);
-      } else {
-        showSettingsFeedback(`✅ ${msgs.join(' ｜ ')}`);
-      }
+      await testGeminiConnection({
+        apiKey: state.deviceSettings.geminiApiKey,
+        model: state.deviceSettings.geminiModel
+      });
+      showToast(`✅ Gemini (${state.deviceSettings.geminiModel}) 連線正常`);
     } catch (err) {
-      showSettingsFeedback(`❌ 測試失敗：${err.message}`, true);
+      showToast(`❌ Gemini 連線失敗：${err.message}`);
     }
   });
 
-  document.getElementById('pull-cloud-btn').addEventListener('click', async () => {
-    collectSettingsFromInputs();
-    const ym = getYearMonth(state.selectedDate);
-    try {
-      const cloudMonth = await pullMonthFromGitHub({ ...state.settings, yearMonth: ym });
-      if (!cloudMonth) {
-        showSettingsFeedback(`雲端尚無 ${ym} 資料（可直接點下方「立即同步」建立）`);
-        return;
-      }
-      state.months[ym] = cloudMonth;
-      state.dirtyMonths.delete(ym);
-      saveLocalMonths();
-      saveDirtyMonths();
-      renderCurrentView();
-      showSettingsFeedback(`✅ 已從 GitHub 拉取 ${ym} 最新紀錄`);
-    } catch (err) {
-      showSettingsFeedback(`❌ 拉取失敗：${err.message}`, true);
-    }
+  document.getElementById('toggle-targets-btn').addEventListener('click', () => {
+    const form = document.getElementById('custom-targets-form');
+    const chev = document.getElementById('targets-chevron');
+    form.classList.toggle('hidden');
+    chev.textContent = form.classList.contains('hidden') ? 'expand_more' : 'expand_less';
   });
 
-  document.getElementById('manual-sync-btn').addEventListener('click', async () => {
-    collectSettingsFromInputs();
-    await syncDirtyMonths(false);
-    const pending = state.dirtyMonths.size;
-    if (pending === 0) {
-      showSettingsFeedback('✅ 已成功推送 JSON 與 Markdown 至 GitHub');
-    }
+  document.getElementById('custom-targets-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.customTargets = {
+      p: Number(document.getElementById('ct-p').value) || DEFAULT_CUSTOM_TARGETS.p,
+      f: Number(document.getElementById('ct-f').value) || DEFAULT_CUSTOM_TARGETS.f,
+      fiber: Number(document.getElementById('ct-fiber').value) || DEFAULT_CUSTOM_TARGETS.fiber,
+      A: {
+        kcal: Number(document.getElementById('ct-a-kcal').value) || DEFAULT_CUSTOM_TARGETS.A.kcal,
+        c: Number(document.getElementById('ct-a-c').value) || DEFAULT_CUSTOM_TARGETS.A.c,
+        water: Number(document.getElementById('ct-a-w').value) || DEFAULT_CUSTOM_TARGETS.A.water
+      },
+      B: {
+        kcal: Number(document.getElementById('ct-b-kcal').value) || DEFAULT_CUSTOM_TARGETS.B.kcal,
+        c: Number(document.getElementById('ct-b-c').value) || DEFAULT_CUSTOM_TARGETS.B.c,
+        water: Number(document.getElementById('ct-b-w').value) || DEFAULT_CUSTOM_TARGETS.B.water
+      },
+      C: {
+        kcal: Number(document.getElementById('ct-c-kcal').value) || DEFAULT_CUSTOM_TARGETS.C.kcal,
+        c: Number(document.getElementById('ct-c-c').value) || DEFAULT_CUSTOM_TARGETS.C.c,
+        water: Number(document.getElementById('ct-c-w').value) || DEFAULT_CUSTOM_TARGETS.C.water
+      }
+    };
+    saveCustomTargets();
+    renderCurrentView();
+    showToast('已更新個人營養與飲水目標！');
+  });
+
+  document.getElementById('reset-targets-btn').addEventListener('click', () => {
+    state.customTargets = structuredClone(DEFAULT_CUSTOM_TARGETS);
+    fillCustomTargetInputs();
+    saveCustomTargets();
+    renderCurrentView();
+    showToast('已恢復 64kg 預設基準');
   });
 
   document.getElementById('download-md-btn').addEventListener('click', () => {
     const ym = getYearMonth(state.selectedDate);
-    const md = generateMonthlyMarkdown(ym, ensureMonth(ym));
+    const md = generateMonthlyMarkdown(ym, ensureMonth(ym), state.customTargets);
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1715,6 +1973,54 @@ function bindGlobalEvents() {
     a.click();
     URL.revokeObjectURL(a.href);
     showToast(`已下載 飲食紀錄_${ym}.md`);
+  });
+
+  document.getElementById('download-json-btn').addEventListener('click', () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      customTargets: state.customTargets,
+      quickItems: state.quickItems,
+      months: state.months
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `chef-backup-${getLocalTodayString()}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('已下載 JSON 備份');
+  });
+
+  document.getElementById('import-json-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed.months && typeof parsed.months === 'object') {
+        state.months = { ...state.months, ...parsed.months };
+        for (const ym of Object.keys(parsed.months)) {
+          state.dirtyMonths.add(ym);
+        }
+        saveLocalMonths();
+        saveDirtyMonths();
+      }
+      if (parsed.customTargets) {
+        state.customTargets = { ...DEFAULT_CUSTOM_TARGETS, ...parsed.customTargets };
+        saveCustomTargets();
+      }
+      if (Array.isArray(parsed.quickItems) && parsed.quickItems.length) {
+        state.quickItems = parsed.quickItems;
+        saveQuickItems();
+      }
+      renderCurrentView();
+      fillCustomTargetInputs();
+      renderSettingsQuickList();
+      scheduleAutoSync();
+      showToast('已從 JSON 還原資料');
+    } catch {
+      showToast('JSON 檔案格式無效');
+    }
   });
 
   document.getElementById('toggle-add-quick-btn').addEventListener('click', () => {
@@ -1725,6 +2031,7 @@ function bindGlobalEvents() {
     e.preventDefault();
     const name = document.getElementById('nq-name').value.trim();
     if (!name) return;
+    const waterEqMl = Math.max(0, Math.round(Number(document.getElementById('nq-water').value) || 0));
     state.quickItems.push({
       id: `qa-${Date.now()}`,
       name,
@@ -1736,7 +2043,10 @@ function bindGlobalEvents() {
       p: Math.max(0, Math.round(Number(document.getElementById('nq-p').value) || 0)),
       c: Math.max(0, Math.round(Number(document.getElementById('nq-c').value) || 0)),
       f: Math.max(0, Math.round(Number(document.getElementById('nq-f').value) || 0)),
-      fiber: Math.max(0, Math.round(Number(document.getElementById('nq-fib').value) || 0))
+      fiber: Math.max(0, Math.round(Number(document.getElementById('nq-fib').value) || 0)),
+      liquidMl: waterEqMl,
+      hydrationFactor: waterEqMl > 0 ? 1.0 : 0,
+      waterEqMl
     });
     saveQuickItems();
     e.target.reset();
@@ -1748,7 +2058,7 @@ function bindGlobalEvents() {
   window.addEventListener('online', () => {
     state.isOnline = true;
     updateSyncBadge();
-    if (state.dirtyMonths.size > 0) {
+    if (state.user && state.dirtyMonths.size > 0) {
       syncDirtyMonths(true);
     }
   });
@@ -1760,14 +2070,28 @@ function bindGlobalEvents() {
 
 // ---------- Boot ----------
 
-async function boot() {
+function boot() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-  await seedInitialData();
+  state.months = loadLocalMonths();
+  state.quickItems = loadQuickItems();
+  state.customTargets = loadCustomTargets();
+  state.dirtyMonths = loadDirtyMonths();
+
+  const today = getLocalTodayString();
+  state.selectedDate = today;
+  state.calendarMonth = getYearMonth(today);
+  state.calendarSelectedDate = today;
+
   bindGlobalEvents();
   updateNavTabs();
   renderCurrentView();
+
+  observeAuth((user) => {
+    state.isAuthReady = true;
+    handleUserSignedIn(user);
+  });
 }
 
 boot();

@@ -1,0 +1,187 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// 1. Collection: users
+//    Document ID: {userId} (Firebase Auth UID) — optional user root doc
+//    Fields:
+//      - uid: string (optional, must equal userId, immutable)
+//      - email: string (optional, 3..254 chars)
+//      - displayName: string (optional, 0..100 chars)
+//      - photoURL: string (optional, 0..1000 chars)
+//      - createdAt: string | timestamp (optional, immutable once set)
+//      - updatedAt: string | timestamp (optional)
+//      - lastLoginAt: string | timestamp (optional)
+//      - lastSyncedAt: string | timestamp (optional)
+//
+// 2. Collection: users/{userId}/settings
+//    Document ID: {docId} (e.g., "preferences", 1..64 alphanumeric/_/- chars)
+//    Fields:
+//      - Arbitrary user preference & custom nutrition target map
+//        (must be a map, <= 50 top-level keys, no privilege-escalation keys)
+//      - updatedAt: string | timestamp (optional)
+//
+// 3. Collection: users/{userId}/months
+//    Document ID: {yearMonth} (matches ^[0-9]{4}-[0-9]{2}$)
+//    Fields:
+//      - yearMonth: string (required, must equal document ID {yearMonth})
+//      - updatedAt: string (optional, 0..64 chars)
+//      - days: map (required, <= 31 day entries)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path {userId}
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist on a map
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate that a map contains only the allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate an optional string field with length bounds
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // Validate an optional string (<= 64 chars) or Firestore timestamp
+    function isValidOptionalDateValue(data, field) {
+      return !(field in data) ||
+        (data[field] is timestamp) ||
+        (data[field] is string && data[field].size() <= 64);
+    }
+
+    // Ensure uid field (if present) is not tampered with on create
+    function uidUnchanged(data, userId) {
+      return !('uid' in data) || data.uid == userId;
+    }
+
+    // Ensure uid field (if previously present) is not modified on update
+    function uidNotModified() {
+      return !('uid' in resource.data) ||
+        ('uid' in request.resource.data && request.resource.data.uid == resource.data.uid);
+    }
+
+    // Ensure createdAt (if previously present) is not modified on update
+    function createdAtNotModified() {
+      return !('createdAt' in resource.data) ||
+        ('createdAt' in request.resource.data && request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    // Validate YYYY-MM format for monthly document IDs
+    function isValidYearMonthId(yearMonth) {
+      return yearMonth is string && yearMonth.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserDoc(data, userId) {
+      return data is map &&
+        hasOnlyAllowedFields(data, [
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt',
+          'lastSyncedAt'
+        ]) &&
+        uidUnchanged(data, userId) &&
+        isValidOptionalString(data, 'email', 3, 254) &&
+        isValidOptionalString(data, 'displayName', 0, 100) &&
+        isValidOptionalString(data, 'photoURL', 0, 1000) &&
+        isValidOptionalDateValue(data, 'createdAt') &&
+        isValidOptionalDateValue(data, 'updatedAt') &&
+        isValidOptionalDateValue(data, 'lastLoginAt') &&
+        isValidOptionalDateValue(data, 'lastSyncedAt');
+    }
+
+    function isValidSettingsDoc(data, docId) {
+      return docId is string &&
+        docId.size() >= 1 &&
+        docId.size() <= 64 &&
+        docId.matches('^[a-zA-Z0-9_-]+$') &&
+        data is map &&
+        data.keys().size() <= 50 &&
+        !data.keys().hasAny(['role', 'roles', 'isAdmin', 'admin', 'permissions']) &&
+        isValidOptionalDateValue(data, 'updatedAt');
+    }
+
+    function isValidMonthDoc(data, yearMonth) {
+      return isValidYearMonthId(yearMonth) &&
+        data is map &&
+        hasRequiredFields(data, ['yearMonth', 'days']) &&
+        hasOnlyAllowedFields(data, ['yearMonth', 'updatedAt', 'days']) &&
+        data.yearMonth is string &&
+        data.yearMonth == yearMonth &&
+        data.days is map &&
+        data.days.keys().size() <= 31 &&
+        isValidOptionalString(data, 'updatedAt', 0, 64);
+    }
+
+    // ===============================================================
+    // Default Deny
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserDoc(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+        isValidUserDoc(request.resource.data, userId) &&
+        uidNotModified() &&
+        createdAtNotModified();
+      allow delete: if isOwner(userId);
+
+      match /settings/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSettingsDoc(request.resource.data, docId);
+        allow update: if isOwner(userId) && isValidSettingsDoc(request.resource.data, docId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /months/{yearMonth} {
+        allow get: if isOwner(userId) && isValidYearMonthId(yearMonth);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidMonthDoc(request.resource.data, yearMonth);
+        allow update: if isOwner(userId) && isValidMonthDoc(request.resource.data, yearMonth);
+        allow delete: if isOwner(userId) && isValidYearMonthId(yearMonth);
+      }
+    }
+  }
+}

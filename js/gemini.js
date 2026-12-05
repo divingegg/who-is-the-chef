@@ -5,7 +5,6 @@ export async function compressImageForThumbnail(file, size = 320, quality = 0.72
   canvas.height = size;
   const ctx = canvas.getContext('2d');
 
-  // Center-crop 1:1 square
   const minSide = Math.min(img.width, img.height);
   const sx = (img.width - minSide) / 2;
   const sy = (img.height - minSide) / 2;
@@ -85,11 +84,15 @@ export async function analyzeMealWithGemini({
   }
 
   const systemPrompt = [
-    '你是台灣運動營養師，服務對象為 37 歲男性（167cm / 64kg，排球主攻手，追求增肌控脂）。',
-    '請根據食物照片與文字說明，以台灣常見外食／自煮份量與比例尺（不鏽鋼筷 22-23cm、鐵湯匙寬 4-4.5cm）估算「標準 1 人份、一般烹調油量、醬汁半沾」的中性基準營養數值（使用者後續會在介面上自行微調油量、醬汁與份量倍率）。',
+    '你是台灣專業運動營養師，請根據食物照片與文字說明，以台灣常見外食／自煮份量與比例尺（不鏽鋼筷 22-23cm、鐵湯匙寬 4-4.5cm）估算「標準 1 人份、一般烹調油量、醬汁半沾」的中性基準營養數值（使用者後續會在介面上微調油量、醬汁與份量倍率）。',
     `預設餐別參考：${defaultMealType}（若照片明顯為早餐/飲料/正餐請自動判斷）。`,
+    '另外請判斷餐點中是否含有飲料或湯品（扣掉冰塊後的實際液體 ml 數），並依以下 4 段補水係數回傳：',
+    '- 1.0：白開水、無糖豆漿、鮮奶、乳清蛋白飲、運動飲料',
+    '- 0.8：無糖茶、美式/黑咖啡、無糖拿鐵、自煮少鹽清湯',
+    '- 0.6：含糖茶飲/手搖/果汁、外食一般鹹湯/湯麵湯底',
+    '- 0.0：無飲品湯品（固體食物）、或酒精飲品/重油麻辣湯/濃稠勾芡湯/滷汁',
     '請務必回傳純 JSON 物件，欄位如下：',
-    '{ "title": "繁體中文菜名組合(簡潔精準)", "mealType": "早餐|早午餐|午餐|點心|晚餐", "source": "外食|自煮", "kcal": 整數, "kcalMin": 整數, "kcalMax": 整數, "p": 蛋白質克數整數, "c": 碳水克數整數, "f": 脂肪克數整數, "fiber": 膳食纖維克數整數 }'
+    '{ "title": "繁體中文菜名組合(簡潔精準)", "mealType": "早餐|早午餐|午餐|點心|晚餐", "source": "外食|自煮", "kcal": 整數, "kcalMin": 整數, "kcalMax": 整數, "p": 蛋白質克數整數, "c": 碳水克數整數, "f": 脂肪克數整數, "fiber": 膳食纖維克數整數, "liquidMl": 實際飲品或湯汁ml整數(無則0), "hydrationFactor": 1.0或0.8或0.6或0 }'
   ].join('\n');
 
   const parts = [];
@@ -98,8 +101,8 @@ export async function analyzeMealWithGemini({
   }
   parts.push({
     text: textHint
-      ? `請分析這份餐點並估算營養素。使用者補充說明：${textHint}`
-      : '請分析這張餐點照片中的全部食物與飲料，並估算中性基準營養素。'
+      ? `請分析這份餐點並估算營養素與補水折算。使用者補充說明：${textHint}`
+      : '請分析這張餐點照片中的全部食物、湯品與飲料，估算中性基準營養素與補水折算。'
   });
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -123,6 +126,12 @@ export async function analyzeMealWithGemini({
 
   const data = await res.json();
   const parsed = extractJsonFromGeminiResponse(data);
+  const liquidMl = Math.max(0, Math.round(Number(parsed.liquidMl) || 0));
+  const rawFactor = Number(parsed.hydrationFactor);
+  const hydrationFactor = [1, 0.8, 0.6, 0].includes(rawFactor)
+    ? rawFactor
+    : (liquidMl > 0 ? 0.8 : 0);
+
   return {
     title: String(parsed.title || textHint || 'AI 辨識餐點'),
     mealType: ['早餐', '早午餐', '午餐', '點心', '晚餐'].includes(parsed.mealType)
@@ -135,7 +144,9 @@ export async function analyzeMealWithGemini({
     p: Math.max(0, Math.round(Number(parsed.p) || 0)),
     c: Math.max(0, Math.round(Number(parsed.c) || 0)),
     f: Math.max(0, Math.round(Number(parsed.f) || 0)),
-    fiber: Math.max(0, Math.round(Number(parsed.fiber) || 0))
+    fiber: Math.max(0, Math.round(Number(parsed.fiber) || 0)),
+    liquidMl,
+    hydrationFactor: liquidMl > 0 ? hydrationFactor : 0
   };
 }
 
@@ -197,6 +208,9 @@ export async function generateRescueMealsWithGemini({
     c: Math.max(0, Math.round(Number(item.c) || 0)),
     f: Math.max(0, Math.round(Number(item.f) || 0)),
     fiber: Math.max(0, Math.round(Number(item.fiber) || 0)),
+    liquidMl: 0,
+    hydrationFactor: 0,
+    waterEqMl: 0,
     isAI: true
   }));
 }

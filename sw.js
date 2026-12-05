@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chef-pwa-v3';
+const CACHE_NAME = 'chef-pwa-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -8,9 +8,8 @@ const SHELL_ASSETS = [
   './js/recipes.js',
   './js/gemini.js',
   './js/markdown-sync.js',
-  './js/github-sync.js',
-  './js/app.js',
-  './data/diet_2026-12.json'
+  './js/firebase-sync.js',
+  './js/app.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -31,8 +30,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (
     event.request.method !== 'GET' ||
-    url.hostname.includes('api.github.com') ||
-    url.hostname.includes('generativelanguage.googleapis.com')
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('gstatic.com') ||
+    url.hostname.includes('firebaseapp.com')
   ) {
     return;
   }

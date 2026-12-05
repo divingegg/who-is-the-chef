@@ -153,11 +153,11 @@
         <span id="header-tier-badge" role="status" class="inline-flex items-center bg-primary-container text-on-primary-container border border-primary/25 px-gutter-sm py-0.5 rounded-full font-label text-label-sm">C級・連戰與登山備賽</span>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-        <button id="sync-status-btn" type="button" title="同步狀態" class="inline-flex items-center gap-1 bg-surface-container-low text-on-surface-variant border border-outline-variant px-2 py-0.5 rounded-full font-label text-label-sm">
+        <button id="sync-status-btn" type="button" title="帳號與雲端同步狀態" class="inline-flex items-center gap-1 bg-surface-container-low text-on-surface-variant border border-outline-variant px-2 py-0.5 rounded-full font-label text-label-sm">
           <span id="sync-dot" class="w-2 h-2 rounded-full bg-outline" aria-hidden="true"></span>
           <span id="sync-label">本機模式</span>
         </button>
-        <button id="open-settings-btn" type="button" aria-label="設定與雲端同步" class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-surface-container border border-outline-variant text-on-surface-variant hover:text-on-surface shadow-sm">
+        <button id="open-settings-btn" type="button" aria-label="設定與帳號同步" class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-surface-container border border-outline-variant text-on-surface-variant hover:text-on-surface shadow-sm">
           <span class="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
         </button>
       </div>
@@ -211,12 +211,22 @@
         </div>
       </div>
 
-      <p class="font-body text-body-md text-on-surface-variant text-xs leading-relaxed">
-        金鑰僅儲存在這支手機的本機瀏覽器（<code class="font-mono">localStorage</code>），不會上傳至任何第三方伺服器。
-      </p>
+      <!-- Google Account & Private Firebase Sync -->
+      <section aria-label="Google 帳號雲端同步" class="bg-surface-container-low border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <span class="font-label text-label-lg text-on-surface">Google 私人雲端同步</span>
+          <span id="settings-sync-time" class="font-mono text-mono-sm text-primary tabular-nums">本機模式</span>
+        </div>
+        <div id="auth-account-panel" class="flex flex-col gap-gutter-sm"></div>
+        <div id="settings-sync-feedback" class="hidden text-xs font-label rounded-DEFAULT px-2.5 py-1.5"></div>
+      </section>
 
-      <!-- API & GitHub Credentials -->
-      <section class="flex flex-col gap-gutter-sm">
+      <!-- Gemini API Key (Device-only) -->
+      <section aria-label="Gemini AI 設定" class="flex flex-col gap-gutter-sm">
+        <h3 class="font-title text-title-md text-on-surface">AI 拍照分析設定</h3>
+        <p class="font-body text-on-surface-variant text-xs leading-relaxed">
+          Gemini API Key 僅存在這支手機瀏覽器（<code class="font-mono">localStorage</code>），每位使用者各自使用自己的免費額度。
+        </p>
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface-variant">Gemini API Key</span>
           <div class="relative flex items-center">
@@ -235,53 +245,90 @@
           </select>
         </label>
 
-        <label class="flex flex-col gap-1">
-          <span class="font-label text-label-sm text-on-surface-variant">GitHub Personal Access Token</span>
-          <div class="relative flex items-center">
-            <input id="set-gh-token" type="password" placeholder="github_pat_... 或 ghp_..." class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT pl-gutter-md pr-10 py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
-            <button type="button" data-toggle-input="set-gh-token" aria-label="顯示 GitHub Token" class="toggle-vis absolute right-2.5 text-on-surface-variant hover:text-on-surface">
-              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>
-            </button>
-          </div>
-        </label>
-
-        <div class="grid grid-cols-3 gap-gutter-sm">
-          <label class="col-span-2 flex flex-col gap-1">
-            <span class="font-label text-label-sm text-on-surface-variant">GitHub Repo</span>
-            <input id="set-gh-repo" type="text" placeholder="帳號/倉庫名稱" class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
-          </label>
-          <label class="col-span-1 flex flex-col gap-1">
-            <span class="font-label text-label-sm text-on-surface-variant">Branch</span>
-            <input id="set-gh-branch" type="text" value="main" class="w-full bg-surface-container-low border border-outline-variant rounded-DEFAULT px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-0" />
-          </label>
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          <button id="save-settings-btn" type="button" class="bg-surface-container border border-primary text-primary py-gutter-sm px-gutter-sm rounded-full font-label text-label-sm hover:bg-primary-container">
+            儲存 AI 設定
+          </button>
+          <button id="test-gemini-btn" type="button" class="bg-surface-container border border-outline-variant text-on-surface py-gutter-sm px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
+            測試 Gemini 連線
+          </button>
         </div>
-
-        <button id="save-settings-btn" type="button" class="w-full bg-surface-container border border-primary text-primary py-gutter-sm px-gutter-md rounded-full font-label text-label-lg hover:bg-primary-container">
-          儲存金鑰設定
-        </button>
       </section>
 
-      <!-- Sync Controls -->
-      <section class="bg-surface-container-low border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
-        <div class="flex items-center justify-between">
-          <span class="font-label text-label-sm text-on-surface-variant">同步狀態</span>
-          <span id="settings-sync-time" class="font-mono text-mono-sm text-primary tabular-nums">尚未設定雲端</span>
-        </div>
-        <div id="settings-sync-feedback" class="hidden text-xs font-label rounded-DEFAULT px-2.5 py-1.5"></div>
+      <!-- Per-User Custom Nutrition & Hydration Targets -->
+      <section class="border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
+        <button id="toggle-targets-btn" type="button" class="w-full flex items-center justify-between text-left">
+          <div>
+            <h3 class="font-title text-title-md text-on-surface">🎯 個人營養與飲水目標</h3>
+            <p class="font-label text-label-sm text-on-surface-variant">可依身高體重自由調整（會隨帳號同步）</p>
+          </div>
+          <span id="targets-chevron" class="material-symbols-outlined text-on-surface-variant">expand_more</span>
+        </button>
+
+        <form id="custom-targets-form" class="hidden flex flex-col gap-gutter-sm pt-1 border-t border-outline-variant">
+          <div class="grid grid-cols-3 gap-gutter-xs">
+            <label class="flex flex-col gap-0.5">
+              <span class="font-label text-[11px] text-primary">蛋白質(g)</span>
+              <input id="ct-p" type="number" min="20" max="300" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" required />
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="font-label text-[11px] text-warning">脂肪上限(g)</span>
+              <input id="ct-f" type="number" min="15" max="200" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" required />
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="font-label text-[11px] text-on-surface-variant">纖維(g)</span>
+              <input id="ct-fiber" type="number" min="5" max="80" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-2 py-1 font-mono text-xs" required />
+            </label>
+          </div>
+
+          <div class="grid grid-cols-4 gap-1 items-center text-[11px] font-label text-on-surface-variant pt-1">
+            <span>日型</span><span>熱量(kcal)</span><span>碳水(g)</span><span>飲水(ml)</span>
+          </div>
+          <div class="grid grid-cols-4 gap-1 items-center">
+            <span class="font-label text-xs text-on-surface">A 休息</span>
+            <input id="ct-a-kcal" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+            <input id="ct-a-c" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+            <input id="ct-a-w" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+          </div>
+          <div class="grid grid-cols-4 gap-1 items-center">
+            <span class="font-label text-xs text-on-surface">B 重訓</span>
+            <input id="ct-b-kcal" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+            <input id="ct-b-c" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+            <input id="ct-b-w" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+          </div>
+          <div class="grid grid-cols-4 gap-1 items-center">
+            <span class="font-label text-xs text-on-surface">C 連戰</span>
+            <input id="ct-c-kcal" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+            <input id="ct-c-c" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+            <input id="ct-c-w" type="number" class="bg-surface-container-low border border-outline-variant rounded-DEFAULT px-1.5 py-1 font-mono text-xs" required />
+          </div>
+
+          <div class="grid grid-cols-2 gap-gutter-sm pt-1">
+            <button id="reset-targets-btn" type="button" class="bg-surface-container-low border border-outline-variant text-on-surface-variant py-1.5 rounded-full font-label text-label-sm">
+              恢復 64kg 預設
+            </button>
+            <button type="submit" class="bg-primary text-on-primary py-1.5 rounded-full font-label text-label-sm">
+              套用並儲存目標
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Export & Backup -->
+      <section class="flex flex-col gap-gutter-xs">
+        <h3 class="font-title text-title-md text-on-surface">匯出與備份</h3>
         <div class="grid grid-cols-2 gap-gutter-sm">
-          <button type="button" id="test-conn-btn" class="w-full bg-surface-container border border-outline-variant text-on-surface py-gutter-sm px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
-            測試連線
+          <button type="button" id="download-md-btn" class="bg-surface-container-low border border-outline-variant text-on-surface py-1.5 px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
+            匯出本月 .md
           </button>
-          <button type="button" id="pull-cloud-btn" class="w-full bg-surface-container border border-outline-variant text-on-surface py-gutter-sm px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
-            從雲端拉取
+          <button type="button" id="download-json-btn" class="bg-surface-container-low border border-outline-variant text-on-surface py-1.5 px-gutter-sm rounded-full font-label text-label-sm hover:border-primary/40">
+            備份 JSON
           </button>
         </div>
-        <button type="button" id="manual-sync-btn" class="w-full bg-primary text-on-primary py-gutter-sm px-gutter-md rounded-full font-label text-label-lg shadow-sm hover:opacity-95">
-          立即同步至 GitHub (JSON + Markdown)
-        </button>
-        <button type="button" id="download-md-btn" class="w-full bg-surface-container border border-outline-variant text-on-surface-variant py-1.5 px-gutter-md rounded-full font-label text-label-sm hover:text-on-surface">
-          匯出本月 Markdown 檔案 (.md)
-        </button>
+        <label class="cursor-pointer text-center bg-surface-container border border-outline-variant text-on-surface-variant py-1.5 px-gutter-sm rounded-full font-label text-label-sm hover:text-on-surface">
+          從 JSON 備份還原
+          <input id="import-json-input" type="file" accept="application/json,.json" class="hidden" />
+        </label>
       </section>
 
       <!-- Editable Quick-Add Items -->
@@ -296,12 +343,13 @@
 
         <form id="add-quick-form" class="hidden bg-surface-container-low border border-outline-variant rounded-DEFAULT p-gutter-sm flex flex-col gap-gutter-xs">
           <input id="nq-name" type="text" placeholder="品項名稱（例如：希臘優格 150g）" class="w-full bg-surface-container border border-outline-variant rounded-DEFAULT px-2.5 py-1.5 text-sm" required />
-          <div class="grid grid-cols-5 gap-1">
-            <input id="nq-kcal" type="number" placeholder="熱量" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
-            <input id="nq-p" type="number" placeholder="蛋白g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
-            <input id="nq-c" type="number" placeholder="碳水g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
-            <input id="nq-f" type="number" placeholder="脂肪g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" required />
-            <input id="nq-fib" type="number" placeholder="纖維g" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1.5 py-1 text-xs font-mono" value="0" />
+          <div class="grid grid-cols-6 gap-1">
+            <input id="nq-kcal" type="number" placeholder="熱量" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1 py-1 text-xs font-mono" required />
+            <input id="nq-p" type="number" placeholder="蛋白" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1 py-1 text-xs font-mono" required />
+            <input id="nq-c" type="number" placeholder="碳水" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1 py-1 text-xs font-mono" required />
+            <input id="nq-f" type="number" placeholder="脂肪" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1 py-1 text-xs font-mono" required />
+            <input id="nq-fib" type="number" placeholder="纖維" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1 py-1 text-xs font-mono" value="0" />
+            <input id="nq-water" type="number" placeholder="補水ml" class="bg-surface-container border border-outline-variant rounded-DEFAULT px-1 py-1 text-xs font-mono" value="0" />
           </div>
           <button type="submit" class="bg-primary text-on-primary rounded-full py-1 font-label text-label-sm">加入快捷列</button>
         </form>

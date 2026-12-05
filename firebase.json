@@ -1,0 +1,32 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "大廚是誰",
+        "supportEmail": "jay7953@gmail.com"
+      }
+    }
+  },
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "firestore.rules",
+      "firestore.indexes.json",
+      "**/.*",
+      "**/node_modules/**",
+      "stitch_export/**",
+      "data/**",
+      "scripts/**",
+      "*.md",
+      "*.bat",
+      "*.log"
+    ],
+    "cleanUrls": true,
+    "trailingSlash": false
+  }
+}
