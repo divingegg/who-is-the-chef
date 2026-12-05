@@ -1,6 +1,11 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js';
 import {
-  getAuth,
+  initializeAuth,
+  browserLocalPersistence,
+  indexedDBLocalPersistence,
+  browserSessionPersistence,
+  browserPopupRedirectResolver,
+  setPersistence,
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
@@ -25,7 +30,10 @@ export const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+const auth = initializeAuth(app, {
+  persistence: [browserLocalPersistence, indexedDBLocalPersistence, browserSessionPersistence],
+  popupRedirectResolver: browserPopupRedirectResolver
+});
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -64,6 +72,7 @@ export function observeAuth(callback) {
 
 export async function signInWithGoogle() {
   try {
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const result = await signInWithPopup(auth, googleProvider);
     const user = result.user;
     await ensureUserProfileDoc(user);

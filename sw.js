@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chef-pwa-v4';
+const CACHE_NAME = 'chef-pwa-v5';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -30,6 +30,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (
     event.request.method !== 'GET' ||
+    url.pathname.startsWith('/__/') ||
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('gstatic.com') ||
     url.hostname.includes('firebaseapp.com')

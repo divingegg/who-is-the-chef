@@ -381,6 +381,10 @@ function updateSyncBadge() {
     btn.classList.add('bg-secondary-container', 'text-on-secondary-container', 'border-secondary/30');
     dot.className = 'w-2 h-2 rounded-full bg-secondary animate-pulse';
     lbl.textContent = '同步中...';
+  } else if (!state.isAuthReady) {
+    btn.classList.add('bg-surface-container-low', 'text-on-surface-variant', 'border-outline-variant');
+    dot.className = 'w-2 h-2 rounded-full bg-outline animate-pulse';
+    lbl.textContent = '確認登入中...';
   } else if (!state.user) {
     btn.classList.add('bg-surface-container-low', 'text-on-surface-variant', 'border-outline-variant');
     dot.className = 'w-2 h-2 rounded-full bg-outline';
@@ -475,7 +479,7 @@ function renderTodayView() {
   const fatBarColor = fatStatus === 'over' ? 'bg-error' : fatStatus === 'warn' ? 'bg-warning' : 'bg-primary';
   const fatTextColor = fatStatus === 'over' ? 'text-error' : fatStatus === 'warn' ? 'text-on-warning-container' : 'text-on-surface';
 
-  const loginPromptBanner = !state.user
+  const loginPromptBanner = state.isAuthReady && !state.user
     ? `
       <section class="bg-primary-container/70 border border-primary/25 rounded-lg p-gutter-md flex items-center justify-between gap-gutter-sm">
         <div class="flex flex-col gap-0.5">
