@@ -54,7 +54,7 @@ function extractJsonFromGeminiResponse(data) {
   return JSON.parse(cleaned);
 }
 
-export async function testGeminiConnection({ apiKey, model = 'gemini-2.5-flash' }) {
+export async function testGeminiConnection({ apiKey, model = 'gemini-3.5-flash-lite' }) {
   if (!apiKey) throw new Error('請先輸入 Gemini API Key');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url, {
@@ -62,7 +62,7 @@ export async function testGeminiConnection({ apiKey, model = 'gemini-2.5-flash' 
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ parts: [{ text: 'Reply with exact word OK' }] }],
-      generationConfig: { maxOutputTokens: 8 }
+      generationConfig: { maxOutputTokens: 128 }
     })
   });
   if (!res.ok) {
@@ -74,7 +74,7 @@ export async function testGeminiConnection({ apiKey, model = 'gemini-2.5-flash' 
 
 export async function analyzeMealWithGemini({
   apiKey,
-  model = 'gemini-2.5-flash',
+  model = 'gemini-3.5-flash-lite',
   imageBase64 = null,
   mimeType = 'image/jpeg',
   textHint = '',
@@ -141,7 +141,7 @@ export async function analyzeMealWithGemini({
 
 export async function generateRescueMealsWithGemini({
   apiKey,
-  model = 'gemini-2.5-flash',
+  model = 'gemini-3.5-flash-lite',
   rem,
   sourceType = 'home',
   userHint = ''

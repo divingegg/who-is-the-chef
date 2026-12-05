@@ -4,9 +4,13 @@ export function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
+    const rawModel = parsed.geminiModel || '';
+    const geminiModel = (!rawModel || rawModel.startsWith('gemini-2.5-'))
+      ? 'gemini-3.5-flash-lite'
+      : rawModel;
     return {
       geminiApiKey: parsed.geminiApiKey || '',
-      geminiModel: parsed.geminiModel || 'gemini-2.5-flash',
+      geminiModel,
       githubToken: parsed.githubToken || '',
       githubRepo: parsed.githubRepo || 'divingegg/who-is-the-chef',
       githubBranch: parsed.githubBranch || 'main',
@@ -15,7 +19,7 @@ export function loadSettings() {
   } catch {
     return {
       geminiApiKey: '',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-3.5-flash-lite',
       githubToken: '',
       githubRepo: 'divingegg/who-is-the-chef',
       githubBranch: 'main',
