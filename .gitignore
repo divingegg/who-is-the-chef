@@ -7,7 +7,7 @@ Thumbs.db
 .env
 .env.*
 .firebase/
-.firebase-service-account.json
+.firebase-service-account*
 data/
 scripts/
 *.md
